@@ -120,8 +120,7 @@ def patch_endpoint(
     return edit_book(
         session,
         book_id,
-        principal.user.id,
-        principal.device.id,
+        principal,
         fields,
         if_match,
     )
@@ -138,13 +137,12 @@ def delete_endpoint(
     if purge:
         if principal.token_kind != "device":
             raise ApiError(403, "forbidden", "Forbidden", "A device token is required.")
-        purge_book(session, principal.user.id, book_id, if_match)
+        purge_book(session, principal, book_id, if_match)
         return
     edit_book(
         session,
         book_id,
-        principal.user.id,
-        principal.device.id,
+        principal,
         {"removed": True},
         if_match,
     )

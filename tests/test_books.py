@@ -81,7 +81,15 @@ def test_upload_shared_library_and_dedup(
     }
     detail = client.get(f"/v1/books/{book['id']}", headers=second.headers)
     assert detail.status_code == 200
-    assert detail.json() == {**book, "position": None, "favorite": False}
+    assert detail.json() == {
+        **book,
+        "position": None,
+        "favorite": False,
+        "status": None,
+        "started_at": None,
+        "finished_at": None,
+        "rating": None,
+    }
     download = client.get(book["file"]["url"], headers=second.headers)
     assert download.status_code == 200 and download.content == data
     target = BlobStore(client.app.state.settings.data_dir).path(sha256)

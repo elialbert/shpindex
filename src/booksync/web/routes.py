@@ -561,8 +561,7 @@ async def book_edit(request: Request, ws: Web, session: Db, book_id: UUID) -> Re
         edit_book,
         session,
         book_id,
-        ws.principal.user.id,
-        ws.principal.device.id,
+        ws.principal,
         fields,
         if_match(rev),
     )
@@ -577,8 +576,7 @@ def book_remove(
     edit_book(
         session,
         book_id,
-        ws.principal.user.id,
-        ws.principal.device.id,
+        ws.principal,
         {"removed": True},
         if_match(rev),
     )
@@ -593,8 +591,7 @@ def book_restore(
     edit_book(
         session,
         book_id,
-        ws.principal.user.id,
-        ws.principal.device.id,
+        ws.principal,
         {"removed": False},
         if_match(rev),
     )
@@ -611,7 +608,7 @@ def purge_submit(
     ws: Web, session: Db, book_id: UUID, csrf: Csrf = None, rev: IfMatchRev = None
 ) -> Response:
     ws.check_csrf(csrf)
-    purge_book(session, ws.principal.user.id, book_id, if_match(rev))
+    purge_book(session, ws.principal, book_id, if_match(rev))
     return redirect("/books", "purged")
 
 

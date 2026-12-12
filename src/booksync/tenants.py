@@ -23,14 +23,14 @@ from booksync.models import (
     Upload,
     User,
 )
-from booksync.sync.entities import ANNOTATION_FIELDS
+from booksync.sync.entities import ANNOTATION_FIELDS, BOOK_STATE_PAYLOAD
 from booksync.sync.revisions import allocate_rev, lock_sync_state
 from booksync.sync.writes import write_fields
 
 # Payload columns nulled on per-user tombstones; the same sets purge uses.
 TOMBSTONE_PAYLOADS = (
     (Annotation, (*ANNOTATION_FIELDS, "total_progression", "created_device_id")),
-    (BookState, ("favorite",)),
+    (BookState, BOOK_STATE_PAYLOAD),
     (
         Position,
         ("locator", "total_progression", "file_sha256", "device_id", "client_time"),
