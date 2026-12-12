@@ -36,6 +36,7 @@ def test_server(client: TestClient) -> None:
             "device_library_management",
             "collections",
             "prefs",
+            "reading_stats",
         ],
     }
 
