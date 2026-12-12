@@ -2,7 +2,8 @@
 
 import json
 import math
-from datetime import UTC, datetime
+import re
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -20,6 +21,7 @@ from pydantic import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from booksync.errors import ApiError
 from booksync.library.serialize import _time
 from booksync.models import Annotation, Book, BookState
 from booksync.sync.entities import (
@@ -147,6 +149,71 @@ class StateFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     favorite: StrictBool
+    status: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    rating: float | None = None
+
+
+READING_STATUSES = {"want", "reading", "finished", "dnf"}
+EARLIEST_DAY = date(1900, 1, 1)
+DATE_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def state_error(key: str) -> ApiError:
+    return ApiError(
+        422,
+        "validation_failed",
+        "Invalid operation",
+        "Invalid sync operation",
+        errors=[{"path": f"fields.{key}", "code": "invalid"}],
+    )
+
+
+def state_day(key: str, value: object) -> date | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not DATE_SHAPE.fullmatch(value):
+        raise state_error(key)
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise state_error(key) from None
+    if not EARLIEST_DAY <= day <= datetime.now(UTC).date() + timedelta(days=2):
+        raise state_error(key)
+    return day
+
+
+def state_rating(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise state_error("rating")
+    if not 0.5 <= value <= 5 or (value * 2) % 1:
+        raise state_error("rating")
+    return Decimal(str(value))
+
+
+def validated_state(fields: dict) -> dict:
+    """Validate a partial book_state update: only supplied keys are returned."""
+    reject_unknown(fields, StateFields.model_fields)
+    result: dict = {}
+    for key, value in fields.items():
+        if key == "favorite":
+            if type(value) is not bool:
+                raise state_error(key)
+            result[key] = value
+        elif key == "status":
+            if value is not None and (
+                not isinstance(value, str) or value not in READING_STATUSES
+            ):
+                raise state_error(key)
+            result[key] = value
+        elif key == "rating":
+            result[key] = state_rating(value)
+        else:
+            result[key] = state_day(key, value)
+    return result
 
 
 def validated_patch(model: type[BaseModel], fields: dict) -> dict:
@@ -397,10 +464,12 @@ def apply_edit(
         if book is None or book.purged_at is not None:
             return {"op_id": str(op.op_id), "status": "gone"}
         row = session.get(BookState, (user_id, book.id))
-        fields = StateFields.model_validate(op.fields).model_dump()
+        fields = validated_state(op.fields)
         entity = book_state_entity
         if row is None:
-            row = BookState(user_id=user_id, book_id=book.id, field_meta={})
+            row = BookState(
+                user_id=user_id, book_id=book.id, favorite=False, field_meta={}
+            )
     if book is None or book.purged_at is not None:
         return {"op_id": str(op.op_id), "status": "gone"}
     status, conflicts = persist_merge(
