@@ -1,7 +1,7 @@
 ---
 id: 42
 title: Implement reading sessions, reading status and stats API (§24)
-owner: unassigned (coordinator plans)
+owner: claude (coordinator t1b)
 depends-on: 41 (spec merged)
 spec: docs/specs/sync-protocol.md §24
 branch: task/42-reading-stats
