@@ -34,6 +34,7 @@ from booksync.sync.operations import (
 from booksync.sync.positions import position_entity
 from booksync.sync.revisions import locked_tenant_id
 from booksync.sync.rules import position_status
+from booksync.sync.sessions import SESSION_FIELDS, apply_session
 from booksync.sync.writes import write_fields
 
 
@@ -42,6 +43,13 @@ class PositionFields(BaseModel):
     locator: object
     file_sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
     client_time: AwareDatetime | None = None
+
+
+def session_envelope(raw: object) -> object:
+    """A session op may omit `base_rev` (§24.4); every other op requires it."""
+    if isinstance(raw, dict) and raw.get("type") == "session":
+        return {"base_rev": 0, **raw}
+    return raw
 
 
 def op_error(op_id: object, status: str, error: ApiError) -> dict:
@@ -149,6 +157,11 @@ def apply_operation(
         return apply_collection(session, user_id, tenant_id, device_id, op)
     if op.collection_id is not None:
         raise invalid_op()
+    if op.type == "session":
+        reject_unknown(op.fields, SESSION_FIELDS)
+        if op.book is not None:
+            reject_unknown(op.book, {"sha256"})
+        return apply_session(session, user_id, tenant_id, device_id, op)
     field_schemas = {
         ("position", "set"): PositionFields.model_fields,
         ("annotation", "upsert"): AnnotationFields.model_fields,
@@ -248,7 +261,12 @@ def push_ops(
     state = session.get(SyncState, 1)
     # Check the complete envelope before any op, including malformed ops whose
     # base_rev is nevertheless a valid integer from another timeline.
-    bases = [raw.get("base_rev", 0) for raw in ops if isinstance(raw, dict)]
+    # Sessions are insert-only: their optional `base_rev` is ignored (§24.4).
+    bases = [
+        raw.get("base_rev", 0)
+        for raw in ops
+        if isinstance(raw, dict) and raw.get("type") != "session"
+    ]
     if (
         epoch is not None
         and epoch != state.epoch
@@ -262,7 +280,7 @@ def push_ops(
         op_id = raw.get("op_id") if isinstance(raw, dict) else None
         try:
             with session.begin_nested():
-                op = Operation.model_validate(raw)
+                op = Operation.model_validate(session_envelope(raw))
                 op_id = op.op_id
                 digest = payload_hash(raw)
                 stored = session.get(AppliedOp, (user_id, op.op_id))

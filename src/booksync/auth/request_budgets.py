@@ -35,6 +35,8 @@ AGENT_ROUTES = {
     ("PATCH", "/v1/me"),
     ("GET", "/v1/devices"),
     ("GET", "/v1/search"),
+    ("GET", "/v1/sessions"),
+    ("GET", "/v1/stats"),
     ("GET", "/v1/sync/changes"),
     ("POST", "/v1/sync/push"),
     ("GET", "/v1/team"),

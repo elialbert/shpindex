@@ -3,6 +3,7 @@
 from booksync.library.serialize import _time, serialize_book
 from booksync.models import Annotation, Book, BookState
 
+BOOK_STATE_PAYLOAD = ("favorite", "status", "started_at", "finished_at", "rating")
 ANNOTATION_FIELDS = (
     "kind",
     "locator",
@@ -46,7 +47,14 @@ def annotation_entity(row: Annotation) -> dict:
 def book_state_entity(row: BookState) -> dict:
     data = {"book_id": str(row.book_id)}
     if row.deleted_at is None:
-        data.update(favorite=row.favorite, updated_at=_time(row.updated_at))
+        data.update(
+            favorite=row.favorite,
+            status=row.status,
+            started_at=row.started_at.isoformat() if row.started_at else None,
+            finished_at=row.finished_at.isoformat() if row.finished_at else None,
+            rating=float(row.rating) if row.rating is not None else None,
+            updated_at=_time(row.updated_at),
+        )
     return {
         "type": "book_state",
         "id": str(row.book_id),

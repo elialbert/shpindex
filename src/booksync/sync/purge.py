@@ -8,13 +8,20 @@ from sqlalchemy.orm import Session
 
 from booksync.library.books import get_book
 from booksync.library.serialize import rest_book
-from booksync.models import Annotation, BookFile, BookState, DevicePosition, Position
+from booksync.models import (
+    Annotation,
+    BookFile,
+    BookState,
+    DevicePosition,
+    Position,
+    ReadingSession,
+)
 from booksync.models.device_library import (
     DeviceLibraryActivity,
     DeviceLibraryIntent,
     DeviceLibraryReport,
 )
-from booksync.sync.entities import ANNOTATION_FIELDS
+from booksync.sync.entities import ANNOTATION_FIELDS, BOOK_STATE_PAYLOAD
 from booksync.sync.rest import base_revision, precondition_failed
 from booksync.sync.revisions import locked_tenant_id
 from booksync.sync.writes import write_fields
@@ -51,9 +58,11 @@ def purge_book(
         )
         | dict(authors=[], identifiers=[], tags=[], field_meta={}, purged_at=now),
     )
+    # Sessions are hard-deleted with the purge, in the same transaction (§24.2).
+    session.execute(delete(ReadingSession).where(ReadingSession.book_id == book_id))
     for model, payload in (
         (Annotation, (*ANNOTATION_FIELDS, "total_progression", "created_device_id")),
-        (BookState, ("favorite",)),
+        (BookState, BOOK_STATE_PAYLOAD),
         (
             Position,
             ("locator", "total_progression", "file_sha256", "device_id", "client_time"),

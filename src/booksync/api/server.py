@@ -58,6 +58,7 @@ def server_info(request: Request) -> ServerInfo:
             "device_library_management",
             "collections",
             "prefs",
+            "reading_stats",
         ],
         limits=ServerLimits(
             max_upload_mb=settings.max_upload_mb,

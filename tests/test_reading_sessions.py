@@ -7,11 +7,13 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 from test_sync import pull, push, upload
-from test_sync import readers as sync_readers  # noqa: F401
-from test_tenants import tenants  # noqa: F401
+from test_sync import readers as sync_readers
+from test_tenants import tenants as tenant_fixture
 
-from booksync.models import AppliedOp, ReadingSession, SyncState
+from booksync.models import AppliedOp, ReadingSession, SyncState, Tenant
 
+readers = sync_readers
+tenants = tenant_fixture
 START = "2026-12-12T07:15:00-08:00"
 
 
@@ -51,9 +53,9 @@ def count(db_engine, user_id=None):
 
 
 def test_session_applied_has_no_rev_and_head_does_not_move(
-    client, db_engine, sync_readers, epub_factory
+    client, db_engine, readers, epub_factory
 ):
-    reader = sync_readers[0]
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     with Session(db_engine) as s:
         head = s.get(SyncState, 1).head_rev
@@ -73,10 +75,8 @@ def test_session_applied_has_no_rev_and_head_does_not_move(
         assert row.pages is None  # book not indexed (or no text): never estimated
 
 
-def test_session_idempotent_replay_and_reuse(
-    client, db_engine, sync_readers, epub_factory
-):
-    reader = sync_readers[0]
+def test_session_idempotent_replay_and_reuse(client, db_engine, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     op = session_op(book)
     assert result_of(push(client, reader, op))["status"] == "applied"
@@ -102,9 +102,9 @@ def test_session_idempotent_replay_and_reuse(
 
 
 def test_session_id_of_another_user_is_unknown(
-    client, db_engine, sync_readers, epub_factory
+    client, db_engine, readers, epub_factory
 ):
-    a, b = sync_readers[0], sync_readers[2]
+    a, b = readers[0], readers[2]
     book = upload(client, a, epub_factory)
     op = session_op(book)
     assert result_of(push(client, a, op))["status"] == "applied"
@@ -150,9 +150,9 @@ def test_session_id_of_another_user_is_unknown(
     ],
 )
 def test_session_validation_limits(
-    client, db_engine, sync_readers, epub_factory, fields, path
+    client, db_engine, readers, epub_factory, fields, path
 ):
-    reader = sync_readers[0]
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     result = result_of(push(client, reader, session_op(book, **fields)))
     assert result["status"] == "rejected"
@@ -173,18 +173,16 @@ def test_session_validation_limits(
         {"client_started_at": (datetime.now(UTC) + timedelta(days=6)).isoformat()},
     ],
 )
-def test_session_boundaries_accepted(
-    client, db_engine, sync_readers, epub_factory, fields
-):
-    reader = sync_readers[0]
+def test_session_boundaries_accepted(client, db_engine, readers, epub_factory, fields):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     assert result_of(push(client, reader, session_op(book, **fields)))["status"] == (
         "applied"
     )
 
 
-def test_session_unknown_keys_and_missing_id(client, sync_readers, epub_factory):
-    reader = sync_readers[0]
+def test_session_unknown_keys_and_missing_id(client, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     extra = session_op(book, device_id=str(uuid4()))
     result = result_of(push(client, reader, extra))
@@ -200,8 +198,8 @@ def test_session_unknown_keys_and_missing_id(client, sync_readers, epub_factory)
     assert result_of(push(client, reader, envelope))["status"] == "rejected"
 
 
-def test_session_base_rev_optional_and_ignored(client, sync_readers, epub_factory):
-    reader = sync_readers[0]
+def test_session_base_rev_optional_and_ignored(client, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     first = session_op(book)
     second = {**session_op(book), "base_rev": 0}
@@ -212,11 +210,11 @@ def test_session_base_rev_optional_and_ignored(client, sync_readers, epub_factor
 def test_session_missing_book_gone_and_retry(
     client,
     db_engine,
-    sync_readers,
+    readers,
     tenants,
-    epub_factory,  # noqa: F811
+    epub_factory,
 ):
-    reader = sync_readers[0]
+    reader = readers[0]
     gone = {**session_op(), "book_id": str(uuid4())}
     assert result_of(push(client, reader, gone))["status"] == "gone"
     unknown = {**session_op(), "book": {"sha256": "ab" * 32}}
@@ -234,17 +232,15 @@ def test_session_missing_book_gone_and_retry(
     assert count(db_engine) == 0
 
 
-def test_session_on_removed_book_is_accepted(client, sync_readers, epub_factory):
-    reader = sync_readers[0]
+def test_session_on_removed_book_is_accepted(client, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     assert client.delete(f"/v1/books/{book['id']}", headers=reader.headers).status_code
     assert result_of(push(client, reader, session_op(book)))["status"] == "applied"
 
 
-def test_session_stored_applied_op_has_no_rev(
-    client, db_engine, sync_readers, epub_factory
-):
-    reader = sync_readers[0]
+def test_session_stored_applied_op_has_no_rev(client, db_engine, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     op = session_op(book)
     push(client, reader, op)
@@ -255,9 +251,9 @@ def test_session_stored_applied_op_has_no_rev(
 
 
 def test_session_pages_client_value_estimate_and_never_recomputed(
-    client, db_engine, sync_readers, epub_factory
+    client, db_engine, readers, epub_factory
 ):
-    reader = sync_readers[0]
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     sent = session_op(book, pages=12.345)
     assert result_of(push(client, reader, sent))["status"] == "applied"
@@ -276,8 +272,9 @@ def test_session_pages_client_value_estimate_and_never_recomputed(
         for seq in range(2):
             s.execute(
                 text(
-                    "INSERT INTO book_text (blob_sha256, seq, text) "
-                    "VALUES (:sha, :seq, :text)"
+                    "INSERT INTO book_text "
+                    "(blob_sha256, seq, spine_index, href, char_start, text) "
+                    "VALUES (:sha, :seq, :seq, 'c.xhtml', 0, :text)"
                 ),
                 {"sha": sha, "seq": seq, "text": "x" * 10240},
             )
@@ -301,10 +298,8 @@ def test_session_pages_client_value_estimate_and_never_recomputed(
     assert result_of(push(client, reader, replay))["status"] == "applied"
 
 
-def test_session_pages_null_when_not_ready(
-    client, db_engine, sync_readers, epub_factory
-):
-    reader = sync_readers[0]
+def test_session_pages_null_when_not_ready(client, db_engine, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     with Session(db_engine) as s:
         s.execute(text("UPDATE book_files SET index_state = 'pending'"))
@@ -316,9 +311,9 @@ def test_session_pages_null_when_not_ready(
 
 
 def test_purge_deletes_sessions_and_team_leave_keeps_them(
-    client, db_engine, sync_readers, epub_factory
+    client, db_engine, readers, epub_factory
 ):
-    reader, mate = sync_readers[0], sync_readers[2]
+    reader, mate = readers[0], readers[2]
     book = upload(client, reader, epub_factory)
     other = upload(client, reader, epub_factory, "Other")
     for user in (reader, mate):
@@ -334,11 +329,14 @@ def test_purge_deletes_sessions_and_team_leave_keeps_them(
         assert str(s.scalars(select(ReadingSession.book_id)).one()) == other["id"]
 
 
-def test_prune_cascade_backstop(client, db_engine, sync_readers, epub_factory):
-    reader = sync_readers[0]
+def test_prune_cascade_backstop(client, db_engine, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     push(client, reader, session_op(book))
     with Session(db_engine) as s:
+        s.execute(
+            text("DELETE FROM book_files WHERE book_id = :id"), {"id": book["id"]}
+        )
         s.execute(text("DELETE FROM books WHERE id = :id"), {"id": book["id"]})
         s.commit()
     assert count(db_engine) == 0
@@ -348,8 +346,8 @@ def list_sessions(client, user, **params):
     return client.get("/v1/sessions", headers=user.headers, params=params)
 
 
-def test_list_sessions_order_paging_filters(client, sync_readers, epub_factory):
-    reader = sync_readers[0]
+def test_list_sessions_order_paging_filters(client, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     other = upload(client, reader, epub_factory, "Other")
     ops = [
@@ -409,19 +407,19 @@ def test_list_sessions_order_paging_filters(client, sync_readers, epub_factory):
         {"book_id": "nope"},
     ],
 )
-def test_list_sessions_bad_params(client, sync_readers, params):
-    assert list_sessions(client, sync_readers[0], **params).status_code == 422
+def test_list_sessions_bad_params(client, readers, params):
+    assert list_sessions(client, readers[0], **params).status_code == 422
 
 
-def test_list_sessions_bad_token_and_auth(client, sync_readers):
-    assert list_sessions(client, sync_readers[0], page_token="junk").status_code == 400
+def test_list_sessions_bad_token_and_auth(client, readers):
+    assert list_sessions(client, readers[0], page_token="junk").status_code == 400
     assert client.get("/v1/sessions").status_code == 401
 
 
 def test_sessions_never_visible_to_teammates_or_other_tenants(
-    client, db_engine, sync_readers, epub_factory
+    client, db_engine, readers, epub_factory
 ):
-    a, mate = sync_readers[0], sync_readers[2]
+    a, mate = readers[0], readers[2]
     book = upload(client, a, epub_factory)
     push(client, a, session_op(book))
     assert len(list_sessions(client, a).json()["sessions"]) == 1
@@ -437,7 +435,7 @@ def test_sessions_of_former_tenant_stay_with_caller(
     client,
     db_engine,
     tenants,
-    epub_factory,  # noqa: F811
+    epub_factory,
 ):
     from booksync.tenants import remove_member
 
@@ -445,7 +443,7 @@ def test_sessions_of_former_tenant_stay_with_caller(
     book = upload(client, a0, epub_factory)
     push(client, a0, session_op(book))
     with Session(db_engine) as s:
-        remove_member(s, tenants.alpha, a0.user_id)
+        remove_member(s, s.get(Tenant, tenants.alpha), a0.user_id)
         s.commit()
     assert count(db_engine, a0.user_id) == 1
     body = list_sessions(client, a0, book_id=book["id"]).json()
@@ -456,10 +454,10 @@ def test_sessions_of_former_tenant_stay_with_caller(
     )
 
 
-def test_session_reading_scope_tokens(client, db_engine, sync_readers, epub_factory):
+def test_session_reading_scope_tokens(client, db_engine, readers, epub_factory):
     from booksync.auth.tokens import mint_token
 
-    reader = sync_readers[0]
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
     push(client, reader, session_op(book))
     with Session(db_engine) as s:
@@ -485,15 +483,15 @@ def test_session_reading_scope_tokens(client, db_engine, sync_readers, epub_fact
             assert write.status_code == 403
 
 
-def test_server_features_lists_reading_stats(client, sync_readers):
+def test_server_features_lists_reading_stats(client, readers):
     response = client.get("/v1/server")
     assert "reading_stats" in response.json()["features"]
 
 
-def test_pull_unaffected_by_sessions(client, sync_readers, epub_factory):
-    reader = sync_readers[0]
+def test_pull_unaffected_by_sessions(client, readers, epub_factory):
+    reader = readers[0]
     book = upload(client, reader, epub_factory)
-    before = pull(client, reader).json()
+    before = pull(client, reader)
     push(client, reader, session_op(book))
-    after = pull(client, reader).json()
+    after = pull(client, reader)
     assert before["head_rev"] == after["head_rev"]
