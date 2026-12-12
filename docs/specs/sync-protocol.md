@@ -961,10 +961,10 @@ server row. Devices never merge independently, so they cannot disagree.
 | Retention | `BOOKSYNC_TOMBSTONE_RETENTION_DAYS` (default 180). A daily in-process job (and CLI `booksync sync prune`) hard-deletes older tombstones of every user and tenant (using `deleted_at` / `purged_at`, and `updated_at` on `team_visibility_tombstones`) and sets the server-wide `sync_state.min_valid_rev = GREATEST(min_valid_rev, <highest pruned rev>)`. In one transaction it deletes child tombstones (`annotations`, `book_states`, `positions`) before `books` tombstones, deletes old `team_visibility_tombstones`, and takes the highest pruned rev across all five tables, so a foreign key never blocks the delete, cascades never hide a higher-rev child, and paused `ts:` snapshots or stale `ti:` cursors always detect pruned visibility markers (§7.4). |
 | Stale cursor | `410 cursor_expired` per the checks in §7.2 (pull) and §7.3 (push). The `reason` selects one of the four reconciliations below. |
 | Full resync, `reason: "pruned"` | The server deleted data the client missed. Client pulls with no cursor (snapshot mode, §7.2) until `has_more=false`, staging the ids it sees. Snapshot pages are not checked against `min_valid_rev`, and the last page returns an incremental cursor at `head_rev`, so this always terminates. Then, in one local transaction: upsert all seen rows as server baselines (rows with pending outbox ops keep their local values, §16.4); delete local synced rows (ones that have a server rev) that were not seen and have no pending ops; keep rows that exist only in the outbox (never pushed). Then store the new cursor, `epoch` and `tenant_id`, and push the outbox unchanged. The epoch is the same, so existing ops stay valid. |
-| Full resync, `reason: "tenant_changed"` | The user switched tenants (left a team or joined a new tenant) while the server epoch stayed the same. Client pulls a full snapshot (`GET /v1/sync/changes` with no cursor) until `has_more=false`. In one local transaction: apply all returned rows (including payload-free tombstones on old team books); delete locally cached synced books (those with a prior server `rev`/`book_id`, along with their cached EPUBs and covers), synced rows, and pending outbox ops targeting those evicted old-tenant books that are absent from the new tenant's snapshot; keep never-synced local-only books and their unsynced outbox ops (never uploaded to the old tenant); store the new cursor, `epoch` and `tenant_id`. Then perform a full teammate-feed snapshot (`GET /v1/team/changes` without cursor) and refresh `GET /v1/team` (§7.4), and push any remaining outbox ops. |
+| Full resync, `reason: "tenant_changed"` | The user switched tenants (left a team or joined a new tenant) while the server epoch stayed the same. Client pulls a full snapshot (`GET /v1/sync/changes` with no cursor) until `has_more=false`. In one local transaction: apply all returned rows (including payload-free tombstones on old team books); delete locally cached synced books (those with a prior server `rev`/`book_id`, along with their cached EPUBs and covers), synced rows, and pending outbox ops targeting those evicted old-tenant books that are absent from the new tenant's snapshot; keep never-synced local-only books and their unsynced outbox ops (never uploaded to the old tenant); handle pending `session` ops as §24.4 says; store the new cursor, `epoch` and `tenant_id`. Then perform a full teammate-feed snapshot (`GET /v1/team/changes` without cursor) and refresh `GET /v1/team` (§7.4), and push any remaining outbox ops. |
 | Device staleness | `GET /v1/devices` shows `last_pull_rev` and `last_seen_at`, so a user can see which device would need a full resync. Pruning does not wait for stale devices. `min_valid_rev` is server-wide, so a device idle past retention resyncs even if only another user's tombstones were pruned; that costs a snapshot, nothing more. |
-| Full resync, `reason: "epoch_changed"` | Same-tenant restore (or first upgrade from a legacy 3-part pre-tenant cursor with no stored `tenant_id`, §5.1): the server was restored from a backup and *lost* data that the clients still hold, so nothing is deleted locally. After restoring, the operator runs `booksync sync reset-epoch`, which changes the one server-wide epoch (the `rev > head_rev` checks are only a backstop for a forgotten reset; they can't catch it once new writes push `head_rev` past old revs). The client: (1) pulls a snapshot as above; **if the client already had a stored `tenant_id` and it differs from the snapshot response's `tenant_id`** (e.g. `epoch_changed` was returned by `POST /v1/sync/push` after a simultaneous tenant switch and restore), stop here and run combined `tenant_and_epoch_changed` recovery below instead of uploading old-tenant books; (2) otherwise, without deleting anything, **discards its whole outbox and rebuilds it from local state**, never editing an old op. It enqueues, with fresh `op_id`s and `base_rev` 0: an upload for each local book not in the snapshot; one upsert per local row not in the snapshot (and with no tombstone there) carrying all its fields, with the book given as `book: {sha256}`; one upsert per seen row that had pending changes, carrying only the changed fields; one delete per pending local delete; and the local position of each book it had changed. Uploads go first, then one op per row, so there is never an update ahead of its create. (3) Stores the new cursor, `epoch` and `tenant_id` and pushes. `base_rev` 0 is conservative: these writes win only over fields nobody else has written since the restore (notes still merge). Restores are rare in a personal server, so this path favours being simple and lossless over being clever. |
-| Full resync, `reason: "tenant_and_epoch_changed"` | **Combined recovery** when both tenant membership and server epoch changed (signaled directly by `GET /v1/sync/changes` on a 4-part cursor, or detected during `epoch_changed` recovery when the snapshot's `tenant_id` differs from the client's stored `tenant_id`). Membership and old-tenant state MUST be reconciled **before** rebuilding the outbox so former team books are never copied into the new tenant: (1) pull a full snapshot (`GET /v1/sync/changes` with no cursor) until `has_more=false`; (2) in one local transaction, apply all returned rows (including any payload-free tombstones on old team books), evict all locally cached synced books (those with a prior server `rev`/`book_id`, along with their cached EPUBs and covers) and synced rows absent from the new tenant's snapshot, and **discard the entire old outbox** (including all pending ops targeting evicted old-tenant books — never re-upload evicted old-tenant books into the new tenant); (3) rebuild the outbox with fresh `op_id`s and `base_rev` 0 (never editing an old op) **only** for remaining non-evicted local state: an upload plus full-field upserts (`book: {sha256}`) for each **never-synced** local-only book (imported offline, never synced to the old tenant) and its unsynced rows, plus changed-field upserts, pending deletes, and changed positions for live rows actually present in the new tenant's snapshot (uploads first, then one op per row); (4) store the new cursor, `epoch` and `tenant_id` in the same local transaction, perform a full teammate-feed snapshot (`GET /v1/team/changes` without cursor) and refresh `GET /v1/team` (§7.4), and push the rebuilt outbox. |
+| Full resync, `reason: "epoch_changed"` | Same-tenant restore (or first upgrade from a legacy 3-part pre-tenant cursor with no stored `tenant_id`, §5.1): the server was restored from a backup and *lost* data that the clients still hold, so nothing is deleted locally. After restoring, the operator runs `booksync sync reset-epoch`, which changes the one server-wide epoch (the `rev > head_rev` checks are only a backstop for a forgotten reset; they can't catch it once new writes push `head_rev` past old revs). The client: (1) pulls a snapshot as above; **if the client already had a stored `tenant_id` and it differs from the snapshot response's `tenant_id`** (e.g. `epoch_changed` was returned by `POST /v1/sync/push` after a simultaneous tenant switch and restore), stop here and run combined `tenant_and_epoch_changed` recovery below instead of uploading old-tenant books; (2) otherwise, without deleting anything, **discards its whole outbox and rebuilds it from local state**, never editing an old op (pending `session` ops are not discarded: they follow the session recovery rules in §24.4). It enqueues, with fresh `op_id`s and `base_rev` 0: an upload for each local book not in the snapshot; one upsert per local row not in the snapshot (and with no tombstone there) carrying all its fields, with the book given as `book: {sha256}`; one upsert per seen row that had pending changes, carrying only the changed fields; one delete per pending local delete; and the local position of each book it had changed. Uploads go first, then one op per row, so there is never an update ahead of its create. (3) Stores the new cursor, `epoch` and `tenant_id` and pushes. `base_rev` 0 is conservative: these writes win only over fields nobody else has written since the restore (notes still merge). Restores are rare in a personal server, so this path favours being simple and lossless over being clever. |
+| Full resync, `reason: "tenant_and_epoch_changed"` | **Combined recovery** when both tenant membership and server epoch changed (signaled directly by `GET /v1/sync/changes` on a 4-part cursor, or detected during `epoch_changed` recovery when the snapshot's `tenant_id` differs from the client's stored `tenant_id`). Membership and old-tenant state MUST be reconciled **before** rebuilding the outbox so former team books are never copied into the new tenant: (1) pull a full snapshot (`GET /v1/sync/changes` with no cursor) until `has_more=false`; (2) in one local transaction, apply all returned rows (including any payload-free tombstones on old team books), evict all locally cached synced books (those with a prior server `rev`/`book_id`, along with their cached EPUBs and covers) and synced rows absent from the new tenant's snapshot, and **discard the entire old outbox** (except pending `session` ops, which follow §24.4; including all other pending ops targeting evicted old-tenant books — never re-upload evicted old-tenant books into the new tenant); (3) rebuild the outbox with fresh `op_id`s and `base_rev` 0 (never editing an old op) **only** for remaining non-evicted local state: an upload plus full-field upserts (`book: {sha256}`) for each **never-synced** local-only book (imported offline, never synced to the old tenant) and its unsynced rows, plus changed-field upserts, pending deletes, and changed positions for live rows actually present in the new tenant's snapshot (uploads first, then one op per row); (4) store the new cursor, `epoch` and `tenant_id` in the same local transaction, perform a full teammate-feed snapshot (`GET /v1/team/changes` without cursor) and refresh `GET /v1/team` (§7.4), and push the rebuilt outbox. |
 | Local book files | On same-tenant resyncs (`pruned`, `epoch_changed`), a full resync never deletes a local book file the user hasn't removed on this device; a book whose server tombstone is in the snapshot is removed from the library, and its file may be kept as an orphan import at the client's discretion. On tenant switches (`tenant_changed`, `tenant_and_epoch_changed`), cached EPUBs and covers of evicted old-tenant books are removed from the synced library (Q15, §18) and MUST NOT be re-uploaded into the new tenant; never-synced local imports remain untouched. |
 
 ## 10. Book upload and download
@@ -3017,13 +3017,16 @@ change is additive, and older clients ignore the new fields. Choices marked
   them, and they never appear in `/v1/team/*` or the teammate feed (§7.4).
   `share_with_team` does not affect them (as for `book_states`, Q16, §18).
 - No route takes a user id. A `book_id` in a request never grants access to
-  anything: it only filters the caller's own rows, so a book of another tenant
-  or another user yields an empty result, never `403` or a different error
-  (§15).
+  anything: it only filters the caller's own rows, so a book on which the
+  caller has no sessions (another user's book, another tenant's book, an
+  unknown id) yields an empty result, never `403` or a different error (§15).
+  The caller's own retained sessions on a book of a former tenant (§24.2) are
+  returned: the filter is on the caller's rows, not on the book's tenant.
 - Sessions are **write-only from the app**: they are pushed up and never
   pulled back (**default, owner-may-flip**, S1). They are not a change type in
   `GET /v1/sync/changes`, take no `rev`, and need no tombstones. A full resync
-  (§9) neither needs nor changes them. Reading status is different: it is part
+  (§9) neither changes nor needs the server's sessions, but a client's
+  not yet acknowledged sessions survive it (§24.4, recovery). Reading status is different: it is part
   of `book_state` and syncs like `favorite` (§24.3).
 - History starts when clients send sessions; nothing is backfilled (**default,
   owner-may-flip**, S9).
@@ -3045,9 +3048,13 @@ isolates each user's UUID namespace as for annotations. The migration is
 additive with no backfill; downgrade drops the table and its data.
 
 - **Book link.** `book_id → books ON DELETE CASCADE`: purging a book (§8) hard
-  deletes the caller's sessions on it in the same transaction, as it
-  tombstones the caller's positions and annotations, and so does the prune job
-  when it hard-deletes a purged book (§9). Soft-removing a book (`removed`)
+  deletes **all** sessions that reference it, whoever owns them (every current
+  member, and former members who kept sessions on it after leaving the
+  tenant), in the same transaction that sets `purged_at`. The cascade is only
+  a backstop for the prune job (§9), which hard-deletes the tombstoned book
+  later; it is not what satisfies purge, because the book row survives as a
+  tombstone for the retention period. After a purge no user's stats count the
+  book. Soft-removing a book (`removed`)
   touches nothing. **Team leave** (`booksync team remove`, §3.1) **keeps** the
   user's sessions: they are the user's own history, and no book content leaves
   with them. Such sessions are still listed and counted in stats totals, but
@@ -3177,9 +3184,15 @@ Unknown keys in `fields` or the envelope are `rejected` with `unknown_field`
 
 **Idempotency** is by session `id`, in addition to the usual `op_id` rules
 (§7.3). Within `(caller.user_id, id)`, with `payload_hash` the SHA-256 of the
-canonical JSON of the book reference and `fields` (sorted keys, `op_id`
-excluded, `client_started_at` normalised to UTC `Z`, the client's `pages`
-included only if sent):
+canonical JSON (RFC 8785) of this exact object, built after validation:
+`{"book_sha256": <the resolved book's sha256, lowercase hex, §4>,
+"client_started_at": <normalised to UTC `Z`>, "duration_s": …,
+"start_progression": …, "end_progression": …}` plus `"pages": …` only if the
+client sent it. The book reference as sent (`book_id` or `book`), `op_id`, `id`
+and the token's device are **not** hashed: a `book_id` reference and a
+`book: {sha256}` reference to the same book give the same hash, so a session
+rebuilt by §9 never gets `session_id_reused`. If the book resolves, the hash
+is stored; the stored row keeps the `book_id` it was first inserted with:
 
 - No row: insert it (`applied`).
 - A row exists with the **same** `payload_hash`: insert nothing, and answer
@@ -3198,6 +3211,32 @@ Because the lookup is by row, not by `applied_ops`, the guarantee does not
 expire when `applied_ops` is pruned (30 days). A replayed `op_id` is handled
 by §7.3 first, so a duplicate never reaches the table.
 
+**Recovery after a full resync (§9).** A session is not a row the server can
+send back, so the client's copy is the only one until the server answers
+`applied`. The client therefore keeps each session in a **durable local session
+queue** (it may live in the outbox's storage, but it is a separate set) from
+the moment it ends until the push result says `applied` (or a permanent
+`rejected`). Outbox discards and rebuilds in §9 never remove queue entries; the
+queue is re-sent as follows, always with fresh `op_id`s, the same session `id`
+and the same fields (never editing a field):
+
+- `pruned`, same epoch: push the queue unchanged.
+- `epoch_changed` and the combined and `tenant_changed` cases: re-enqueue every
+  queued session with `book: {sha256}` (the book's sha256, not the old
+  `book_id`, which may not exist after a restore), in the rebuilt push, after
+  the uploads (a session never blocks other ops). The session may already exist on the server (the restore kept
+  it): same hash, so `applied` again.
+- **Evicted old-tenant books** (§9 `tenant_changed`,
+  `tenant_and_epoch_changed`): a queued session whose book was evicted is
+  **dropped locally** with the book, never re-sent into the new tenant (it
+  would resolve to nothing there, and a sha256 match against another tenant's
+  copy must not attach history to it). Sessions the server already applied
+  are not affected; they stay as the user's retained history (§24.2). A queued
+  session on a never-synced local-only book, or on a book present in the new
+  tenant's snapshot, is kept and re-sent. A `gone` or `book_not_found` answer
+  on an otherwise kept session is handled as for any op (§7.3): `retry` is
+  kept, `gone` drops it.
+
 **Client behaviour.** The recorder writes the session to its outbox when it
 ends and sends it with the next push, in order with the other ops. A session
 whose book is not yet uploaded gets `retry` and is kept like any other op. A
@@ -3213,7 +3252,7 @@ returns the caller's own raw sessions, so a script can compute anything else.
 | --- | --- |
 | `from` | Optional RFC 3339 instant; `client_started_at >= from`. |
 | `to` | Optional RFC 3339 instant; `client_started_at < to`. |
-| `book_id` | Optional UUID; only sessions on that book. No match, whatever the reason, is an empty list. |
+| `book_id` | Optional UUID; only the caller's own sessions on that book, including retained sessions on a book of a former tenant (§24.2). If the caller has none, whatever the reason, the list is empty. |
 | `limit` | Default 100, max 500 (§2). |
 | `page_token` | Opaque keyset token (§2). A malformed one is `400 bad_request`. |
 
@@ -3264,10 +3303,10 @@ and zone rules come from the server's tz database.
 | `from`, `to`, `tz`, `group` | The request, normalised. |
 | `as_of` | Today's date in `tz` (from the server clock), which the streaks are measured at. |
 | `buckets` | One entry per bucket intersecting `[from, to]`, in order, **including empty ones** (all zeros). `start` is the bucket's true first date (it can be before `from`, for the first week or month; only sessions and dates inside `[from, to]` are counted). `key` is `YYYY-MM-DD` for `day`, `YYYY-Www` for `week`, `YYYY-MM` for `month`, `YYYY` for `year`. |
-| per bucket / `totals` | `seconds` (sum of `duration_s`), `sessions`, `pages` (sum, a null counting as 0, rounded to 1 decimal), `books_started` (live book states with `started_at` in the bucket and a `status` other than `want`), `books_finished` (live book states with `status = "finished"` and `finished_at` in the bucket). |
+| per bucket / `totals` | `seconds` (sum of `duration_s`), `sessions`, `pages` (sum, a null counting as 0, rounded to 1 decimal), `books_started` (live book states with `started_at` in the bucket and `status IS DISTINCT FROM 'want'`: a dated state with `status: null` counts, `want` does not), `books_finished` (live book states with `status = "finished"` and `finished_at` in the bucket). |
 | `totals` also | `active_days` (days with at least one qualifying session, below), `books_read` (distinct books with a session in the range). |
 | `streaks` | `current` and `longest`, each `{"days": n, "start": date\|null, "end": date\|null}`. |
-| `top_authors`, `top_tags` | Up to 10 entries `{"name", "seconds", "books"}`, by seconds descending, then name ascending. |
+| `top_authors`, `top_tags` | Up to 10 entries `{"name", "seconds", "books"}`, by seconds descending, then normalised key ascending (below). |
 | `goals` | `{"books_per_year": n \| null}`, echoed from the caller's preference (§24.7). |
 
 **Streaks** (**default, owner-may-flip**, S3). A day is *qualifying* if it has
@@ -3284,9 +3323,11 @@ day before, so the streak survives until the day is over. Otherwise
 `caller.tenant_id` (sessions on books the caller can no longer open are left
 out of the rankings, not of the totals). A book's seconds are credited in
 full to each of its `authors` whose `role` is `null` or `"aut"`, and to each of
-its `tags`, with no splitting. Names are grouped case-insensitively
-(Unicode case folding after NFKC) and shown as first spelled in the book
-metadata. Removed books count; purged ones have no sessions. `books` is the
+its `tags`, with no splitting. Names are grouped by a **key**: the name after NFKC and Unicode case folding.
+An entry's displayed `name` is the lowest spelling in code point order among
+the spellings of that key in the counted books' metadata, so it does not depend
+on any book order. Entries sort by `seconds` descending, then key ascending (by
+code point), which also decides the top-10 cutoff. Removed books count; purged ones have no sessions. `books` is the
 number of distinct books behind the entry. No book metadata beyond these names
 leaves the caller's tenant.
 
@@ -3371,8 +3412,9 @@ a tenant: reads select `user_id = caller.id`; a push resolves `book_id` and
 tags) only within `caller.tenant_id`, so a user who left a team keeps their
 own totals but gets no metadata of the old team's books. A teammate, or
 another tenant, can neither read nor infer another user's sessions (a
-`book_id` filter on someone else's data returns the same empty list as no
-data).
+`book_id` filter on a book the caller has no sessions on returns the same empty
+list as no data; the caller's own retained sessions on a former tenant's book
+are the caller's data and are listed, §24.5).
 
 ### 24.9 Default index
 
