@@ -1,7 +1,7 @@
 ---
 id: 41
 title: Spec addendum — reading sessions, reading status and stats API
-owner: unassigned (coordinator plans)
+owner: claude:sonnet (coordinator t1b)
 depends-on: —
 spec: docs/specs/sync-protocol.md (new §24; supersedes the §13 "Reading history and stats" sketch)
 branch: task/41-reading-stats-spec
