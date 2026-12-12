@@ -12,6 +12,7 @@ from booksync.models.device_library import (
 from booksync.models.library import Blob, Book, BookFile, Upload
 from booksync.models.prefs import UserPref
 from booksync.models.search import BookText
+from booksync.models.sessions import ReadingSession
 from booksync.models.sync import AppliedOp, DevicePosition, Position
 from booksync.models.tenants import TeamVisibilityTombstone, Tenant
 
@@ -27,6 +28,7 @@ __all__ = [
     "AppliedOp",
     "DevicePosition",
     "Position",
+    "ReadingSession",
     "Blob",
     "Book",
     "BookFile",

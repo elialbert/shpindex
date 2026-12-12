@@ -1,6 +1,7 @@
 """Per-user annotations and flags on the shared library."""
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
@@ -8,11 +9,13 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Double,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Numeric,
     Text,
     func,
     text,
@@ -30,6 +33,10 @@ class BookState(Base):
     book_id: Mapped[UUID] = mapped_column(ForeignKey("books.id"), primary_key=True)
     rev: Mapped[int] = mapped_column(BigInteger)
     favorite: Mapped[bool | None] = mapped_column(Boolean)
+    status: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[date | None] = mapped_column(Date)
+    finished_at: Mapped[date | None] = mapped_column(Date)
+    rating: Mapped[Decimal | None] = mapped_column(Numeric(2, 1))
     field_meta: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -37,6 +44,13 @@ class BookState(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('want', 'reading', 'finished', 'dnf')", name="status"
+        ),
+        CheckConstraint(
+            "rating BETWEEN 0.5 AND 5.0 AND (rating * 2) = round(rating * 2)",
+            name="rating",
+        ),
         Index("ix_book_states_user_id_rev", "user_id", "rev"),
         Index("ix_book_states_book_id", "book_id"),
     )
