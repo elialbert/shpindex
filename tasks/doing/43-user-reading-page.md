@@ -1,7 +1,7 @@
 ---
 id: 43
 title: Per-user reading page (current, finished, approximate stats) in the web UI
-owner: unassigned
+owner: claude (coordinator t1b)
 depends-on: 42
 branch: task/43-user-reading-page
 ---
