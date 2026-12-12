@@ -39,6 +39,7 @@ from booksync.library.download import download_book, download_cover
 from booksync.library.edits import book_detail, edit_book
 from booksync.library.upload import import_book, receive_upload
 from booksync.models import Blob, Device, Token, User
+from booksync.reading_stats import parse_zone
 from booksync.search.query import search
 from booksync.storage import BlobStore, IncomingBlob
 from booksync.sync.positions import book_positions
@@ -64,6 +65,7 @@ from booksync.web.session import (
     device_cookie_id,
     set_cookie,
 )
+from booksync.web.user_page import find_viewable_user, user_page
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=HERE / "templates")  # autoescape is on
@@ -837,7 +839,38 @@ def team_page(request: Request, ws: Web, session: Db) -> Response:
         share = session.scalar(
             select(User.share_with_team).where(User.id == ws.principal.user_id)
         )
-    return render(request, "team.html", ws, roster=roster, share=share)
+        linkable = {
+            str(found)
+            for found in session.scalars(
+                select(User.id).where(
+                    User.tenant_id == tenant_id,
+                    User.disabled_at.is_(None),
+                    (User.share_with_team.is_(True))
+                    | (User.id == ws.principal.user_id),
+                )
+            )
+        }
+    return render(
+        request, "team.html", ws, roster=roster, share=share, linkable=linkable
+    )
+
+
+@router.get("/u/{user_id}")
+def user_reading_page(
+    request: Request,
+    ws: Web,
+    session: Db,
+    user_id: UUID,
+    tz: Annotated[str, Query(max_length=64)] = "UTC",
+) -> Response:
+    try:
+        parse_zone(tz)
+    except ApiError:
+        tz = "UTC"
+    with tenant_read_snapshot(session, ws.principal.user_id) as tenant_id:
+        target = find_viewable_user(session, ws.principal.user_id, tenant_id, user_id)
+        data = user_page(session, ws.principal.user_id, tenant_id, target, tz)
+    return render(request, "user.html", ws, page=data)
 
 
 @router.post("/team/share")

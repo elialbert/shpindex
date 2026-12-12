@@ -5,7 +5,7 @@
 <table>
 <tr><th>Member</th></tr>
 {% for member in roster.members %}
-<tr><td>{{ member.username }}{% if member.current %} <span class="muted">(you)</span>{% endif %}</td></tr>
+<tr><td>{% if member.id in linkable %}<a href="/web/u/{{ member.id }}">{{ member.username }}</a>{% else %}{{ member.username }}{% endif %}{% if member.current %} <span class="muted">(you)</span>{% endif %}</td></tr>
 {% endfor %}
 </table>
 <h2>Sharing</h2>

@@ -54,3 +54,13 @@ mark { background: #ffe38a; color: #000; }
 .ink-preview { display: block; max-width: 100%; height: auto; max-height: 240px; border: 1px solid var(--line); background: #fff; }
 progress { width: 20rem; max-width: 80%; accent-color: var(--accent); vertical-align: middle; }
 caption { text-align: left; margin: .5rem 0; }
+.member-badge a { color: inherit; text-decoration: none; }
+.reading-books { list-style: none; padding: 0; margin: 0; }
+.reading-books li { display: flex; gap: .8rem; align-items: flex-start; padding: .6rem 0; border-bottom: 1px solid var(--line); }
+.reading-books img { width: 3rem; height: 4.5rem; object-fit: cover; border: 1px solid var(--line); border-radius: 2px; flex: none; }
+.reading-books .no-cover { width: 3rem; height: 4.5rem; border: 1px dashed var(--line); border-radius: 2px; flex: none; }
+.reading-books div { min-width: 0; overflow-wrap: anywhere; }
+.reading-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .6rem; }
+.reading-stats section { border: 1px solid var(--line); border-radius: 4px; padding: .6rem .8rem; }
+.reading-stats h3 { font-size: .9rem; margin: 0 0 .3rem; color: var(--muted); }
+.reading-stats p { margin: 0; }

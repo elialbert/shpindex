@@ -31,7 +31,7 @@
 {% if reading[book.id].members %}
 <span class="member-badges">
 {% for member in reading[book.id].members %}
-<span class="member-badge{% if member.finished %} finished{% endif %}" role="img" title="{{ member.name }} — {{ 'Finished' if member.finished else 'Started' }}" aria-label="{{ member.name }} — {{ 'Finished' if member.finished else 'Started' }}">{{ member.label }}{% if member.finished %} ✓{% endif %}</span>
+<span class="member-badge{% if member.finished %} finished{% endif %}" role="img" title="{{ member.name }} — {{ 'Finished' if member.finished else 'Started' }}" aria-label="{{ member.name }} — {{ 'Finished' if member.finished else 'Started' }}"><a href="/web/u/{{ member.id }}">{{ member.label }}{% if member.finished %} ✓{% endif %}</a></span>
 {% endfor %}
 </span>
 {% endif %}
