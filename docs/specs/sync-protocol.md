@@ -3217,12 +3217,16 @@ send back, so the client's copy is the only one until the server answers
 queue** (it may live in the outbox's storage, but it is a separate set) from
 the moment it ends until the push result says `applied` (or a permanent
 `rejected`). Outbox discards and rebuilds in §9 never remove queue entries; the
-queue is re-sent as follows, always with fresh `op_id`s, the same session `id`
-and the same fields (never editing a field):
+queue is re-sent as follows, with the same session `id` and the same fields
+(never editing a field). For `pruned`, each queued operation keeps its original
+`op_id` and payload; for the other recovery reasons the client generates fresh
+`op_id`s:
 
 - `pruned`, same epoch: push the queue unchanged.
-- `epoch_changed` and the combined and `tenant_changed` cases: re-enqueue every
-  queued session with `book: {sha256}` (the book's sha256, not the old
+- `epoch_changed` and the combined and `tenant_changed` cases: first drop any
+  queued session whose book is explicitly purged in the completed snapshot (do
+  not upload that book for a session), then re-enqueue every remaining queued
+  session with `book: {sha256}` (the book's sha256, not the old
   `book_id`, which may not exist after a restore), in the rebuilt push, after
   the uploads (a session never blocks other ops). The session may already exist on the server (the restore kept
   it): same hash, so `applied` again.
