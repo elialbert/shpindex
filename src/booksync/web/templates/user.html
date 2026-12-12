@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ page.user.username }}'s reading{% endblock %}
+{% block content %}
+{% macro book_item(book) %}
+<li>
+{% if book.has_cover %}<img src="/web/books/{{ book.id }}/cover" alt="" width="48" height="72" loading="lazy">{% else %}<span class="no-cover" aria-hidden="true"></span>{% endif %}
+<div><a href="/web/books/{{ book.id }}">{{ book.title }}</a>{% if book.authors %}<br><span class="muted">{{ book.authors }}</span>{% endif %}
+{{ caller(book) if caller else '' }}</div>
+</li>
+{% endmacro %}
+<h1>{{ page.user.username }}{% if page.user.own %} <span class="muted">(you)</span>{% endif %}: reading</h1>
+<p class="muted">Approximate figures, as of {{ page.today }} ({{ page.tz }}).</p>
+
+<h2>Currently reading</h2>
+{% if page.current %}
+<ul class="reading-books">
+{% for book in page.current %}
+{% call(b) book_item(book) %}{% if b.progress is not none %}<br><span class="muted">about {{ b.progress | percent }} through</span>{% endif %}{% endcall %}
+{% endfor %}
+</ul>
+{% else %}<p class="muted">Nothing in progress.</p>{% endif %}
+
+<h2>Read</h2>
+{% if page.finished %}
+<ul class="reading-books">
+{% for book in page.finished %}
+{% call(b) book_item(book) %}<br><span class="muted">{% if b.finished_at %}Finished {{ b.finished_at }}{% else %}Finished{% endif %}{% if b.rating %} · {{ b.rating }} / 5{% endif %}</span>{% endcall %}
+{% endfor %}
+</ul>
+{% else %}<p class="muted">No finished books yet.</p>{% endif %}
+{% if page.others %}<p class="muted">Plus {{ page.others }} other book{{ '' if page.others == 1 else 's' }} not in your library.</p>{% endif %}
+
+<h2>Stats</h2>
+{% if not page.totals.year.any %}<p class="muted">No reading time yet.</p>{% endif %}
+<div class="reading-stats">
+{% for key, label in [('week', 'This week'), ('month', 'This month'), ('year', 'This year')] %}
+<section><h3>{{ label }}</h3>
+<p>{{ page.totals[key].time }}</p>
+<p class="muted">{{ page.totals[key].pages }}</p></section>
+{% endfor %}
+<section><h3>Streak</h3><p>{{ page.streak }} day{{ '' if page.streak == 1 else 's' }}</p></section>
+<section><h3>Books finished this year</h3>
+<p>{% if page.goal %}{{ page.year_finished }} of {{ page.goal }} books{% else %}{{ page.year_finished }}{% endif %}</p></section>
+</div>
+{% endblock %}

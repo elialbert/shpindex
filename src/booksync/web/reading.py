@@ -241,6 +241,7 @@ def library_reading_data(
         if has_position or (progress is not None and progress > 0):
             summary["members"].append(
                 {
+                    "id": str(member_id),
                     "name": names[member_id],
                     "label": labels[member_id],
                     "finished": progress is not None
