@@ -41,6 +41,19 @@ def reject_unknown(fields: dict, allowed) -> None:
 def validation_failure(error: ValidationError) -> ApiError:
     if any(item["type"] == "extra_forbidden" for item in error.errors()):
         return invalid_op("unknown_field")
+    problems = [
+        {"path": "id", "code": "required" if item["type"] == "missing" else "invalid"}
+        for item in error.errors()
+        if item["loc"] == ("id",)
+    ]
+    if problems:
+        return ApiError(
+            422,
+            "validation_failed",
+            "Invalid operation",
+            "Invalid sync operation",
+            errors=problems[:1],
+        )
     return invalid_op()
 
 

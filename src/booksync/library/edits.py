@@ -2,6 +2,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from booksync.auth.dependencies import Principal, recheck_write_auth
 from booksync.library.books import get_book
 from booksync.library.serialize import rest_book
 from booksync.models import Book, BookState
@@ -31,12 +32,13 @@ def book_detail(session: Session, book: Book, user_id: UUID) -> dict:
 def edit_book(
     session: Session,
     book_id: UUID,
-    user_id: UUID,
-    device_id: UUID,
+    principal: Principal,
     fields: dict,
     if_match: str | None,
 ) -> dict:
+    user_id, device_id = principal.user_id, principal.device_id
     tenant_id = locked_tenant_id(session, user_id)
+    recheck_write_auth(session, principal)
     book = get_book(session, tenant_id, book_id)
     current = book_detail(session, book, user_id)
     base = base_revision(if_match, book.rev)

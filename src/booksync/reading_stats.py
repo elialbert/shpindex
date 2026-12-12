@@ -3,7 +3,7 @@
 import re
 import unicodedata
 from collections import defaultdict
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -16,8 +16,6 @@ from booksync.models import Book, BookState, ReadingSession, UserPref
 from booksync.sync.sessions import utc_text
 
 MAX_DAYS = 1827
-MIN_DATE = date(1900, 1, 1)
-MAX_DATE = date(2200, 12, 31)
 QUALIFYING_SECONDS = 60
 TOP_LIMIT = 10
 GROUPS = ("day", "week", "month", "year")
@@ -75,11 +73,15 @@ def list_sessions(
     if page_token is not None:
         token = decode_page_token(page_token)
         try:
+            if not isinstance(token.get("t"), str) or not isinstance(
+                token.get("i"), str
+            ):
+                raise ValueError("members")
             after = datetime.fromisoformat(token["t"])
             after_id = UUID(token["i"])
             if after.tzinfo is None:
                 raise ValueError("naive")
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
             raise ApiError(
                 400,
                 "bad_request",
@@ -119,8 +121,6 @@ def parse_day(value: str, name: str) -> date:
         day = date.fromisoformat(value)
     except ValueError as error:
         raise invalid(name) from error
-    if not MIN_DATE <= day <= MAX_DATE:
-        raise invalid(name)
     return day
 
 
@@ -235,17 +235,18 @@ def compute_stats(
     blank = {"seconds": 0, "sessions": 0, "pages": 0.0, "books_started": 0}
     blank["books_finished"] = 0
     buckets: dict[str, dict] = {}
-    day = start
-    while day <= end:
-        key, first = bucket_of(day, group)
+    for offset in range((end - start).days + 1):
+        key, first = bucket_of(start + timedelta(days=offset), group)
         if key not in buckets:
             buckets[key] = {"key": key, "start": first.isoformat(), **blank}
-        day += timedelta(days=1)
 
     # Sessions are fetched with a day of slack on both sides, then placed by
     # their local date, so the zone rules (DST included) are applied in one place.
-    low = datetime.combine(start - timedelta(days=1), datetime.min.time(), UTC)
-    high = datetime.combine(end + timedelta(days=2), datetime.min.time(), UTC)
+    # Clamp at the calendar edges, where the slack day would overflow `date`.
+    low = datetime.combine(max(start, date.min + timedelta(days=1)), time.min, UTC)
+    low -= timedelta(days=1)
+    high = datetime.combine(min(end, date.max - timedelta(days=2)), time.min, UTC)
+    high += timedelta(days=2)
     rows = session.execute(
         select(
             ReadingSession.client_started_at,

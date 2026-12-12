@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -26,17 +27,29 @@ SESSION_FIELDS = {
 MIN_STARTED_AT = datetime(2000, 1, 1, tzinfo=UTC)
 MAX_FUTURE = timedelta(days=7)
 MAX_PAGES = 10000
+NUMBER_LIMIT = 10**9
 CHARS_PER_PAGE = 1024
 SECONDS_PER_PAGE = 6
 
 _instant = TypeAdapter(AwareDatetime)
 
 
+INSTANT_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-]\d{2}:\d{2})"
+)
+
+
 def parse_instant(value: object) -> datetime:
-    """Parse an RFC 3339 string with `Z` or an offset; nothing else is accepted."""
-    if not isinstance(value, str) or len(value) > 64:
+    """Parse an RFC 3339 string with `Z` or an offset; nothing else is accepted.
+
+    Raises ValueError for every rejection, including calendar overflow.
+    """
+    if not isinstance(value, str) or not INSTANT_RE.fullmatch(value):
         raise ValueError("instant")
-    return _instant.validate_strings(value).astimezone(UTC)
+    try:
+        return _instant.validate_strings(value).astimezone(UTC)
+    except (ValidationError, OverflowError) as error:
+        raise ValueError("instant") from error
 
 
 def field_error(*paths: str) -> ApiError:
@@ -50,7 +63,10 @@ def field_error(*paths: str) -> ApiError:
 
 
 def is_number(value: object) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
+    """A JSON number inside ±1e9; checked before any float conversion."""
+    if type(value) is int:
+        return -NUMBER_LIMIT <= value <= NUMBER_LIMIT
+    return type(value) is float and math.isfinite(value)
 
 
 def validate_session_fields(fields: dict, now: datetime) -> dict:
@@ -61,7 +77,7 @@ def validate_session_fields(fields: dict, now: datetime) -> dict:
         if not MIN_STARTED_AT <= started <= now + MAX_FUTURE:
             raise ValueError("range")
         clean["client_started_at"] = started
-    except (ValueError, ValidationError):
+    except ValueError:
         bad.append("fields.client_started_at")
     duration = fields.get("duration_s")
     if type(duration) is int and 1 <= duration <= 86400:
@@ -174,7 +190,15 @@ def estimate_pages(
 def apply_session(
     session: Session, user_id: UUID, tenant_id: UUID, device_id: UUID, op: Operation
 ) -> dict:
-    if op.type != "session" or op.action != "add" or op.id is None:
+    if op.type == "session" and op.action == "add" and op.id is None:
+        raise ApiError(
+            422,
+            "validation_failed",
+            "Invalid operation",
+            "Invalid sync operation",
+            errors=[{"path": "id", "code": "required"}],
+        )
+    if op.type != "session" or op.action != "add":
         raise invalid_op()
     if op.collection_id is not None or (op.book_id is None) == (op.book is None):
         raise invalid_op()

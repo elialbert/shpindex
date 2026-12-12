@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from booksync.auth.dependencies import Principal, recheck_write_auth
 from booksync.library.books import get_book
 from booksync.library.serialize import rest_book
 from booksync.models import (
@@ -28,9 +29,10 @@ from booksync.sync.writes import write_fields
 
 
 def purge_book(
-    session: Session, user_id: UUID, book_id: UUID, if_match: str | None
+    session: Session, principal: Principal, book_id: UUID, if_match: str | None
 ) -> None:
-    tenant_id = locked_tenant_id(session, user_id)
+    tenant_id = locked_tenant_id(session, principal.user_id)
+    recheck_write_auth(session, principal)
     book = get_book(session, tenant_id, book_id)
     if base_revision(if_match, book.rev) != book.rev:
         raise precondition_failed(rest_book(book))

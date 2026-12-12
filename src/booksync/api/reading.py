@@ -1,15 +1,16 @@
 """HTTP adapters for reading sessions and stats (§24.5, §24.6)."""
 
+import re
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from booksync.auth.dependencies import Principal, require_scope, tenant_read_snapshot
 from booksync.db import get_session
+from booksync.errors import ApiError
 from booksync.reading_stats import (
     GROUPS,
     compute_stats,
@@ -29,29 +30,51 @@ def instant(value: str | None, name: str) -> datetime | None:
         return None
     try:
         return parse_instant(value)
-    except (ValueError, ValidationError) as error:
+    except ValueError as error:
         raise invalid(name) from error
+
+
+def bounded(value: str | None, name: str, limit: int) -> str | None:
+    if value is not None and len(value) > limit:
+        raise invalid(name)
+    return value
+
+
+def required(value: str | None, name: str, limit: int) -> str:
+    if value is None:
+        raise invalid(name, "required")
+    return bounded(value, name, limit) or ""
 
 
 @router.get("/sessions")
 def sessions_endpoint(
     principal: Read,
     session: Db,
-    from_: Annotated[str | None, Query(alias="from", max_length=64)] = None,
-    to: Annotated[str | None, Query(max_length=64)] = None,
-    book_id: UUID | None = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 100,
-    page_token: Annotated[str | None, Query(max_length=8192)] = None,
+    from_: Annotated[str | None, Query(alias="from")] = None,
+    to: str | None = None,
+    book_id: str | None = None,
+    limit: str = "100",
+    page_token: str | None = None,
 ) -> dict:
-    since, until = instant(from_, "from"), instant(to, "to")
+    since = instant(bounded(from_, "from", 64), "from")
+    until = instant(bounded(to, "to", 64), "to")
+    book = None
+    if book_id is not None:
+        try:
+            book = UUID(bounded(book_id, "book_id", 64) or "")
+        except ValueError as error:
+            raise invalid("book_id") from error
+    if not re.fullmatch(r"[0-9]{1,4}", limit) or not 1 <= int(limit) <= 500:
+        raise invalid("limit")
+    bounded(page_token, "page_token", 8192)
     with tenant_read_snapshot(session, principal.user_id):
         return list_sessions(
             session,
             principal.user_id,
             since=since,
             until=until,
-            book_id=book_id,
-            limit=limit,
+            book_id=book,
+            limit=int(limit),
             page_token=page_token,
         )
 
@@ -60,14 +83,31 @@ def sessions_endpoint(
 def stats_endpoint(
     principal: Read,
     session: Db,
-    from_: Annotated[str, Query(alias="from", max_length=32)],
-    to: Annotated[str, Query(max_length=32)],
-    group: Annotated[str, Query(max_length=16)] = "day",
-    tz: Annotated[str, Query(max_length=128)] = "UTC",
+    from_: Annotated[str | None, Query(alias="from")] = None,
+    to: str | None = None,
+    group: str = "day",
+    tz: str = "UTC",
 ) -> dict:
-    start, end = parse_day(from_, "from"), parse_day(to, "to")
+    # Collect every missing parameter before validating values.
+    missing = [
+        {"path": name, "code": "required"}
+        for name, value in (("from", from_), ("to", to))
+        if value is None
+    ]
+    if missing:
+        raise ApiError(
+            422,
+            "validation_failed",
+            "Validation failed",
+            "Request validation failed.",
+            errors=missing,
+        )
+    start = parse_day(required(from_, "from", 32), "from")
+    end = parse_day(required(to, "to", 32), "to")
+    bounded(group, "group", 16)
     if group not in GROUPS:
         raise invalid("group")
+    bounded(tz, "tz", 128)
     with tenant_read_snapshot(session, principal.user_id) as tenant_id:
         return compute_stats(
             session,

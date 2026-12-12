@@ -187,7 +187,10 @@ def state_day(key: str, value: object) -> date | None:
 def state_rating(value: object) -> Decimal | None:
     if value is None:
         return None
-    if type(value) not in (int, float) or not math.isfinite(value):
+    if type(value) is int:
+        if not 1 <= value <= 5:
+            raise state_error("rating")
+    elif type(value) is not float or not math.isfinite(value):
         raise state_error("rating")
     if not 0.5 <= value <= 5 or (value * 2) % 1:
         raise state_error("rating")
