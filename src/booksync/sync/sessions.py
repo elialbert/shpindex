@@ -112,7 +112,7 @@ def canonical_number(value: int | float) -> str:
     if value == 0:
         return "0"
     if value == int(value) and abs(value) < 1e16:
-        # Exact below 2**53; larger floats need the shortest round-trip digits.
+        # Exact below 1e16; larger floats need the shortest round-trip digits.
         return str(int(value))
     text = repr(value)
     magnitude = abs(value)

@@ -108,7 +108,10 @@ def test_team_leave_clears_all_four_state_fields(
         assert row.field_meta == {}
     # The tombstone is what the feed carries, and the session stays.
     changes = [c for c in pull(client, a0)["changes"] if c["type"] == "book_state"]
-    assert all(c["deleted"] for c in changes)
+    assert len(changes) == 1
+    assert changes[0]["id"] == book["id"]
+    assert changes[0]["deleted"] is True
+    assert changes[0]["data"] == {"book_id": book["id"]}
     assert count(db_engine, a0.user_id) == 1
 
 
@@ -302,7 +305,9 @@ def test_stored_null_pages_stay_null_after_index_ready(
     assert result_of(push(client, reader, op))["status"] == "applied"
     seed(db_engine, reader, book, "2026-12-12T10:00:00Z", seconds=600, pages=None)
     make_ready(db_engine, book, 20480)
-    assert result_of(push(client, reader, op))["status"] == "applied"
+    again = session_op(book, sid=op["id"], start_progression=0.1, end_progression=0.2)
+    again["fields"] = {**op["fields"]}
+    assert result_of(push(client, reader, again))["status"] == "applied"
     assert [s["pages"] for s in list_sessions(client, reader).json()["sessions"]] == [
         None,
         None,
@@ -326,7 +331,8 @@ def test_status_is_independent_of_sessions_and_progression(
 
     reader = readers[0]
     book = upload(client, reader, epub_factory)
-    assert push(client, reader, operation(book, progress=1.0)).status_code == 200
+    pos = push(client, reader, operation(book, progress=1.0))
+    assert result_of(pos)["status"] == "applied"
     for _ in range(2):
         push(client, reader, session_op(book, start_progression=0, end_progression=1))
     body = detail(client, reader, book)
@@ -336,12 +342,14 @@ def test_status_is_independent_of_sessions_and_progression(
         None,
     )
     assert body["rating"] is None
+    assert body["position"]["locator"]["locations"]["totalProgression"] == 1.0
     # Setting a status leaves sessions and progression alone, and vice versa.
     assert send(client, reader, book, {"status": "reading"})["status"] == "applied"
     push(client, reader, session_op(book, start_progression=0, end_progression=1))
     body = detail(client, reader, book)
     assert body["status"] == "reading"
     assert body["started_at"] is None and body["finished_at"] is None
+    assert body["position"]["locator"]["locations"]["totalProgression"] == 1.0
     assert count(db_engine) == 3
     assert stats(client, reader)["totals"]["books_started"] == 0
 
