@@ -3022,6 +3022,13 @@ change is additive, and older clients ignore the new fields. Choices marked
   unknown id) yields an empty result, never `403` or a different error (§15).
   The caller's own retained sessions on a book of a former tenant (§24.2) are
   returned: the filter is on the caller's rows, not on the book's tenant.
+- **Web exception (task 43, owner-may-flip, S10).** The web UI's per-user
+  page `/web/u/{user_id}` shows approximate figures (rounded time and pages,
+  streak, books finished) and the books being read or finished to the user
+  themself and to active teammates of the same tenant who have
+  `share_with_team` on; anyone else, and unknown ids, get `404`. Titles of books
+  outside the viewer's tenant or removed are never shown, only counted as
+  "N other books", and no raw session is listed. The API is unchanged.
 - Sessions are **write-only from the app**: they are pushed up and never
   pulled back (**default, owner-may-flip**, S1). They are not a change type in
   `GET /v1/sync/changes`, take no `rev`, and need no tombstones. A full resync
@@ -3435,3 +3442,4 @@ All are **owner-may-flip**.
 | S7 | The limits of §24.8. |
 | S8 | The goal is a preference, echoed by stats, with no server logic (§24.7). |
 | S9 | No backfill: history starts when clients send sessions (§24.1). |
+| S10 | The web user page is visible to the user and active, sharing teammates only; unshared titles are counted, not named (§24.1). |
