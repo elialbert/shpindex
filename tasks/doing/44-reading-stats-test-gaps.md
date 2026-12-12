@@ -1,10 +1,10 @@
 ---
 id: 44
 title: Test-gap follow-up for reading sessions/stats (PR #49 triage)
-owner:
+owner: claude (coordinator t1b)
 depends-on: 42 (merged)
 spec: docs/specs/sync-protocol.md §24
-branch:
+branch: task/44-reading-stats-test-gaps
 ---
 
 # 44 — reading sessions/stats test gaps
