@@ -14,6 +14,10 @@ in it is implemented yet.
 Addendum 2026-12-10: §23 specifies per-user preferences, synced between one
 user's devices. The server side is implemented with it.
 
+Addendum 2026-12-12: §24 specifies reading sessions, reading status and a
+read-only stats API. It is a contract for follow-up implementation; nothing in
+it is implemented yet.
+
 This is the contract between Shpindex and its clients: the iOS reader
 Shpindle (a VReader fork on Readium), scripts and AI agents. It is written
 to be implemented directly. Where it says MUST, tests should check it.
@@ -31,7 +35,8 @@ Contents: [1 Principles](#1-principles) ·
 [19 Changes after review](#19-changes-after-review) · [20 Web UI](#20-web-ui) ·
 [21 Agent-managed device library](#21-agent-managed-device-library) ·
 [22 Collections](#22-collections) ·
-[23 User preferences](#23-user-preferences)
+[23 User preferences](#23-user-preferences) ·
+[24 Reading stats](#24-reading-sessions-reading-status-and-stats)
 
 ## 1. Principles
 
@@ -229,7 +234,7 @@ Postgres. Tables fall into three scoping tiers:
   Accessed exclusively through tenant-scoped joins; blob GC checks references
   across **all** tenants (`book_files.blob_sha256` and `books.cover_sha256`).
 - **Per-user tables** (`users`, `devices`, `tokens`, `positions`,
-  `device_positions`, `book_states`, `annotations`, `applied_ops`, `uploads`):
+  `device_positions`, `book_states`, `annotations`, `reading_sessions` (§24), `applied_ops`, `uploads`):
   carry `user_id` (and `users`, `uploads`, and `applied_ops` also carry
   `tenant_id`). All
   writes and caller REST reads filter by `user_id = caller.id`; teammate
@@ -252,7 +257,7 @@ revisions are unique and totally ordered across tables, users and tenants.
 | `book_files` | `id uuid PK`, `tenant_id uuid NOT NULL`, `book_id`, `role`, `blob_sha256 → blobs`, `filename`, `created_at`, `index_state` (`pending`, `ready`, `failed`, `skipped`) | Composite FK `(tenant_id, book_id) → books (tenant_id, id)` enforces that a file and its book belong to the same tenant. `UNIQUE (tenant_id, blob_sha256)` gives tenant-wide dedup across `epub` and `original` roles. One `epub` per book, multiple `original` rows allowed. Index `(blob_sha256)` for global GC and indexing reuse. |
 | `positions` | PK `(user_id, book_id)`, `rev`, `locator jsonb`, `total_progression double`, `file_sha256`, `device_id`, `client_time`, `updated_at`, `deleted_at` | The current position. **Keyed by book, never by locator.** `deleted_at` set = payload-free tombstone (purge or team leave; `locator`, `total_progression`, `file_sha256`, `device_id`, `client_time` nulled). Index `(user_id, rev)`, `(book_id)`. |
 | `device_positions` | PK `(user_id, book_id, device_id)`, `locator jsonb`, `total_progression`, `file_sha256`, `client_time`, `received_at` | Last position each device reported, applied or not. Feeds the caller's "furthest read / other device" UI. Not in any feed and never exposed to teammates. |
-| `book_states` | PK `(user_id, book_id)`, `rev`, `favorite bool`, `field_meta jsonb`, `updated_at`, `deleted_at` | The user's own flags on a book; v1 has only `favorite`. Created on first write; no row = defaults. Never exposed to teammates (Q16, §18). `deleted_at` set = payload-free tombstone (purge or team leave; `favorite` and `field_meta` cleared). Index `(user_id, rev)`. |
+| `book_states` | PK `(user_id, book_id)`, `rev`, `favorite bool`, `status`, `started_at`, `finished_at`, `rating` (§24.3), `field_meta jsonb`, `updated_at`, `deleted_at` | The user's own flags on a book: `favorite` and, with §24, reading status. Created on first write; no row = defaults. Never exposed to teammates (Q16, §18). `deleted_at` set = payload-free tombstone (purge or team leave; `favorite`, the §24.3 fields and `field_meta` cleared). Index `(user_id, rev)`. |
 | `annotations` | PK `(user_id, id)` with client-generated `id uuid`, `book_id`, `kind` (`highlight`, `note`, `bookmark`, `ink`), `rev`, `locator jsonb`, `total_progression`, `file_sha256`, `color`, `style`, `note text`, `title`, `strokes jsonb`, `opacity double`, `width double`, `layout jsonb`, `client_data jsonb`, `field_meta jsonb`, `created_device_id`, `client_created_at`, `created_at`, `updated_at`, `deleted_at` | One table for all four kinds. PK `(user_id, id)` isolates each user's UUID namespace: a caller-owned annotation may share a UUID with a teammate's and never modifies that teammate's row. `deleted_at` set = payload-free tombstone (delete, purge, or team leave; payload columns — including `strokes`, `opacity`, `width`, `layout` — nulled). Index `(user_id, rev)`, `(user_id, book_id)`, `(book_id)` (purge and teammate queries). |
 | `applied_ops` | PK `(user_id, op_id)`, `tenant_id uuid NOT NULL → tenants`, `payload_hash bytea`, `rev`, `result jsonb`, `created_at` | Push idempotency; decided outcomes only, bound to originating `tenant_id` (§7.3). Lookup stays `(user_id, op_id)` to preserve duplicate-write protection across tenant moves; replay re-checks tenant and target authorization before returning stored payloads. Pruned after 30 days. |
 | `book_text` | PK `(blob_sha256, seq)`, FK `blob_sha256 → blobs ON DELETE CASCADE`, `spine_index`, `href`, `char_start`, `text`, `tsv tsvector` | Global search chunks, per blob (no `tenant_id`, no duplicate chunks). `tsv` is `to_tsvector('english', text)` (a stored generated column is fine). GIN index on `tsv`. Queried only via tenant-scoped joins (§12). |
@@ -661,7 +666,8 @@ Op reference:
 | `annotation` | `upsert` | `id` (client UUID); `book_id`/`book` required when creating | create: `kind` + kind's fields; update: any subset of mutable fields (for `ink`, edits are decided atomically for the whole record, §8; erasing strokes rewrites `strokes` or uses `delete` when empty) |
 | `annotation` | `delete` | `id` | – |
 | `book` | `update` | `id` | any of `title`, `authors`, `series`, `series_index`, `tags`, `removed`, `language`, `description` |
-| `book_state` | `update` | `book_id` or `book` | `favorite` |
+| `book_state` | `update` | `book_id` or `book` | `favorite`; with §24 also `status`, `started_at`, `finished_at`, `rating` |
+| `session` | `add` | `id` (client UUID); `book_id` or `book` | insert-only reading session, idempotent by `id`, never in the feed (§24.4) |
 
 Unknown keys in an operation envelope, its `fields`, book reference, `layout`
 or author objects are rejected with `unknown_field`, as are library/annotation
@@ -936,7 +942,7 @@ no teammate write rule because teammate rows are read-only.
 | Update to tombstoned annotation | Ignored. Tombstones are never resurrected; a client wanting it back creates a new UUID. | `gone` |
 | **Book metadata** scalar fields, concurrent | Server value kept. | `conflict` |
 | **Book `tags`**, concurrent | Union of server and incoming sets. | `merged` |
-| **Book state** `favorite` | Inserts the row if missing; otherwise like a book scalar field (concurrent → server value kept). Applies to a removed book. | `applied` / `conflict` |
+| **Book state** `favorite`, and `status`, `started_at`, `finished_at`, `rating` (§24.3) | Inserts the row if missing; otherwise like a book scalar field (concurrent → server value kept). Applies to a removed book. | `applied` / `conflict` |
 | **Book `removed`** | Ordinary tenant-library field: any member of the tenant removing the book hides it from that tenant's library and search (never affecting other tenants). Soft and reversible: no position, book state or annotation of any member is touched. Removing goes through this rule from push and from `DELETE /v1/books/{id}` alike, so it always records `field_meta.removed`; removing a removed book is a no-op. Un-removing (any member of the tenant, by `removed=false` or by re-uploading the same bytes through either upload path, which writes `removed=false` with a new `rev` and `field_meta.removed`) brings the book back for the tenant with every member's position, book state and annotations as they were. | per field |
 | **Book purge** (`DELETE /v1/books/{id}?purge=true`, REST only, any member of the tenant with a `device`-kind token) | Scoped to `caller.tenant_id` (`404 not_found` for a cross-tenant book). Tombstones the book and every live (`deleted_at IS NULL`) position, book state and annotation on it in that tenant (each its own consecutive `rev`), deletes their `device_positions` and the book's `book_files`; global blob GC removes the EPUB and cover blobs only when unreferenced by any `book_files` row or `books.cover_sha256` across **all** tenants. Irreversible. Re-uploading the same bytes later creates a new `book_id`. | – |
 | **Team leave / removal** (`booksync team remove`, CLI only) | Moves the departing user to a new solo tenant without touching the old team's books or other members' rows. Tombstones all live (`deleted_at IS NULL`) positions, book states and annotations of the departing user on the old team's books (payload columns nulled, distinct consecutive `rev`s, delivered to the departing user via §7.2), deletes their `device_positions` on those books, and emits a `team_visibility_tombstones` entry for the old team (§7.4). | – |
@@ -1302,7 +1308,7 @@ navigation document as JSON, both resolved strictly within `caller.tenant_id`
 
 | Feature | Sketch |
 | --- | --- |
-| Reading history and stats | Per-user `reading_sessions` table (Q8: history is derived from these, no position log; start simple): `user_id`, client UUID, `book_id`, `device_id`, `client_started_at`, `duration_s`, `start_progression`, `end_progression`, `pages`. Insert-only push op (`type: "session"`), idempotent by id, no conflicts. `GET /v1/stats?from=&to=` aggregates the caller's sessions. Client times are fine here: they are facts about the session, not ordering. |
+| Reading history and stats | Specified in §24 (reading sessions, reading status, `GET /v1/stats`). |
 | Import/export | `GET /v1/export` streams a zip: `manifest.json` (the library's books plus the caller's positions, book states, annotations and sessions, in the feed's JSON shapes) + `books/<sha256>.epub`. `POST /v1/import` accepts the same; ids preserved, dedup by sha256. Also Markdown annotation export. |
 | Collections | Superseded by §22: per-user, ordered collections. |
 | MCP server | Thin wrapper over the REST API; use the owner-created `agent` token for account and device-library management (§21.9). Existing `api` tokens remain supported. |
@@ -1366,6 +1372,7 @@ The problem-type URI keeps the legacy `booksync` identifier for compatibility.
 | 416 | `range_not_satisfiable` | |
 | 422 | `validation_failed`, `unknown_field`, `invalid_locator`, `invalid_epub`, `checksum_mismatch`, `op_id_reused` | Intent/report item errors are carried inside `200` (§21). |
 | 422 | `pref_limit_reached` | `PATCH /v1/prefs` only (§23.6) |
+| 422 | `session_id_reused` | Per-op `rejected` error on push only: a session `id` already stored with a different payload (§24.4) |
 | 426 | `client_too_old` | |
 | 429 | `rate_limited` | With `Retry-After` |
 | 500/503 | `internal`, `unavailable` | Clients back off exponentially (1 s → 5 min, jitter) |
@@ -1380,7 +1387,7 @@ for device-library intent/report batches.
 Inside a push response, per-op errors use the same problem object under
 `error`; the HTTP status of the push itself is 200. Per-op codes include
 `validation_failed`, `unknown_field`, `invalid_locator`, `immutable_field`,
-`op_id_reused`, `collection_limit_reached` (§22.5) (all `rejected`) and `book_not_found` (`retry`, when
+`op_id_reused`, `session_id_reused` (§24.4), `collection_limit_reached` (§22.5) (all `rejected`) and `book_not_found` (`retry`, when
 `"book": {"sha256": "…"}` does not resolve in `caller.tenant_id`).
 
 ## 16. Client obligations
@@ -2987,3 +2994,398 @@ All are **owner-may-flip**.
 | P1 | `agent` tokens cannot use the preference routes (§23.5). |
 | P2 | `PATCH /v1/prefs` is the only way to write; there is no push op (§23.5). |
 | P3 | 128-character keys, 4 KiB values, 512 entries per user (§23.6). |
+
+## 24. Reading sessions, reading status and stats
+
+Addendum 2026-12-12. This section specifies what a reader needs for good
+statistics on one user's own reading: **reading sessions** (how long, how far),
+a **reading status** per book, and a read-only **stats API**. It supersedes the
+§13 "Reading history and stats" sketch. It is **API only**: there is no web UI
+or app screen for stats, and no social features (clubs, comments, sharing). It
+extends §5, §7.3, §8, §11, §15 and §23. The server side is task 42; the iOS
+recorder is a Shpindle task.
+
+A server that implements §24 adds `reading_stats` to `features` in
+`GET /v1/server`. `/v1` and `sync_protocol = 1` do not change (§14): every
+change is additive, and older clients ignore the new fields. Choices marked
+**owner-may-flip** are defaults, indexed in §24.9.
+
+### 24.1 Scope and privacy
+
+- Sessions, reading status and stats belong to one **user**. Every query
+  filters by `user_id = caller.id`. No other user, teammates included, can read
+  them, and they never appear in `/v1/team/*` or the teammate feed (§7.4).
+  `share_with_team` does not affect them (as for `book_states`, Q16, §18).
+- No route takes a user id. A `book_id` in a request never grants access to
+  anything: it only filters the caller's own rows, so a book of another tenant
+  or another user yields an empty result, never `403` or a different error
+  (§15).
+- Sessions are **write-only from the app**: they are pushed up and never
+  pulled back (**default, owner-may-flip**, S1). They are not a change type in
+  `GET /v1/sync/changes`, take no `rev`, and need no tombstones. A full resync
+  (§9) neither needs nor changes them. Reading status is different: it is part
+  of `book_state` and syncs like `favorite` (§24.3).
+- History starts when clients send sessions; nothing is backfilled (**default,
+  owner-may-flip**, S9).
+
+### 24.2 Sessions: data model
+
+One session is one continuous period in which the user had one book open and
+was reading. The client decides when a session starts and ends (the recorder's
+rules, such as pausing when the app goes to the background or after idle time,
+are the client's business). Sessions are insert-only: there is no update and no
+route to delete one (follow-up: a delete route if wanted).
+
+| Table | Columns | Constraints and indexes |
+| --- | --- | --- |
+| `reading_sessions` | `user_id → users`, `id uuid` (client-generated), `book_id → books ON DELETE CASCADE`, `device_id`, `client_started_at timestamptz`, `duration_s int`, `start_progression double`, `end_progression double`, `pages double NULL`, `payload_hash bytea`, `created_at` | PK `(user_id, id)`; FK `(device_id, user_id) → devices`; `CHECK (duration_s BETWEEN 1 AND 86400)`; `CHECK` both progressions in `[0, 1]`; `CHECK (pages IS NULL OR pages >= 0)`; indexes `(user_id, client_started_at, id)` and `(user_id, book_id, client_started_at)` |
+
+`reading_sessions` is a per-user table (§5) with no `tenant_id`; the PK
+isolates each user's UUID namespace as for annotations. The migration is
+additive with no backfill; downgrade drops the table and its data.
+
+- **Book link.** `book_id → books ON DELETE CASCADE`: purging a book (§8) hard
+  deletes the caller's sessions on it in the same transaction, as it
+  tombstones the caller's positions and annotations, and so does the prune job
+  when it hard-deletes a purged book (§9). Soft-removing a book (`removed`)
+  touches nothing. **Team leave** (`booksync team remove`, §3.1) **keeps** the
+  user's sessions: they are the user's own history, and no book content leaves
+  with them. Such sessions are still listed and counted in stats totals, but
+  their books are not in the caller's new tenant, so they contribute to no
+  author or tag ranking (§24.5).
+- **`id`** is a client UUID (any case in, lowercase out, §2).
+- **`client_started_at`** is a `client_` time (§2): a fact about the session,
+  not an ordering, so a client clock is fine. It is stored as a UTC instant.
+  The request may carry any RFC 3339 offset; it is normalised to `Z`.
+- **`duration_s`** is the time actually spent reading in whole seconds, not
+  `end - start` (it excludes pauses). The server never derives an end time from
+  it, and sessions may overlap each other (two devices); nothing is checked.
+- **Progressions** are `locations.totalProgression` (§6) at the start and end
+  of the session, as fractions of the whole publication in `[0, 1]`. They may
+  be equal, and `end` may be less than `start` (the reader went back).
+
+**Pages.** An EPUB has no fixed pages, so the server estimates
+page-equivalents (**default, owner-may-flip**, S4). When the session is
+inserted:
+
+1. If the push op carries `pages` (finite, `0 ≤ pages ≤ 10000`), the server
+   stores it unchanged. This is for formats with real pages (a PDF reader),
+   and for clients that know better.
+2. Otherwise, with `L` = the total number of characters of the book's `epub`
+   file in `book_text` (`SUM(length(text))` over its chunks, §12), if the
+   book's `index_state` is `ready`:
+   `pages = min(max(end - start, 0) × L / 1024, duration_s / 6)`, rounded to
+   two decimals. 1024 characters is one Readium "position" (a page-equivalent),
+   and the cap of one page per 6 seconds stops a jump through the book from
+   counting as hundreds of pages.
+3. If the index is not `ready` (or the book has no `epub` file), `pages` is
+   stored as `null` and is **never recomputed**: stats count a null as 0.
+
+The estimate is computed once and stored, so later re-indexing never changes
+old numbers. It will not match print page counts, and says nothing about
+anything but the text of the EPUB.
+
+### 24.3 Reading status on book states
+
+`book_states` (§5) gains four nullable columns, written like `favorite`:
+
+| Field | Type and rule |
+| --- | --- |
+| `status` | `"want"`, `"reading"`, `"finished"`, `"dnf"` or `null` (no status). The server never sets or changes it on its own, not even when sessions arrive or progress reaches 1.0. |
+| `started_at` | A calendar date `"YYYY-MM-DD"` or `null`. The user's local date; the server does not interpret it with a time zone. |
+| `finished_at` | Same format. |
+| `rating` | A JSON number in `0.5, 1.0, … 5.0` (steps of 0.5) or `null`. Anything else, including strings, booleans and `0`, is invalid. |
+
+- **Dates** must be real calendar dates between `1900-01-01` and the server's
+  current UTC date plus 2 days (slack for time zones). The client may set them
+  by hand and may backfill past dates. There is no ordering check between
+  `started_at` and `finished_at`.
+- **Re-reads** (**default, owner-may-flip**, S2): there is a single current
+  `started_at`/`finished_at` pair per book, and no `finished_count`. A re-read
+  overwrites the pair. A reading history per book is future work.
+- **Migration:** add `status text CHECK (status IN ('want','reading','finished','dnf'))`,
+  `started_at date`, `finished_at date`, `rating numeric(2,1) CHECK (rating BETWEEN 0.5 AND 5.0 AND (rating * 2) = round(rating * 2))`.
+  All default `null`; existing rows need no backfill. A tombstoned book state
+  (§9) clears them with `favorite`. Downgrade drops the columns.
+- **Write paths:**
+  - Push: `book_state` / `update` (§7.3) accepts the four fields in `fields`,
+    in any subset, along with `favorite`. An explicit `null` clears a field; an
+    absent key leaves it. Wrong types and values are `rejected` with
+    `validation_failed` and an `errors` path such as `fields.rating`.
+  - REST: `PATCH /v1/books/{id}` accepts the same four fields in its body, as
+    it does `favorite` (§11): it writes the caller's book state in the same
+    transaction. Unknown or invalid values are `422`.
+  - Read: `GET /v1/books/{id}` embeds `status`, `started_at`, `finished_at`
+    and `rating` beside `favorite` (all `null` when the caller has no book state
+    row). The change feed's
+    `book_state` data (§7.2) carries them too:
+
+```json
+{"type": "book_state", "id": "8c1d…", "rev": 1041, "deleted": false,
+ "data": {"book_id": "8c1d…", "favorite": true, "status": "finished",
+          "started_at": "2026-11-02", "finished_at": "2026-11-16", "rating": 4.5,
+          "updated_at": "2026-12-04T09:13:02Z"}}
+```
+
+- **Merge** (extends §8): each of the four fields is merged like `favorite`: a
+  field-by-field scalar rule, where a concurrent change of the same field
+  (another device wrote it after `base_rev`) keeps the server value and
+  reports `conflict`. Each edit stamps `field_meta[<field>] = {rev, device}`.
+  A field with no entry counts as `rev 0`. A state only ever applies to a
+  non-purged book of the caller's tenant (`gone` otherwise), and a removed book
+  still accepts it.
+- Teammates never see any of these fields (as for `favorite`).
+
+### 24.4 Pushing sessions
+
+Op type `session`, action `add` (**insert-only**), in `POST /v1/sync/push`
+(§7.3, scope `write`). It adds a row to the op reference:
+
+| type | action | target | `fields` |
+| --- | --- | --- | --- |
+| `session` | `add` | `id` (client UUID, required); `book_id` or `book` | `client_started_at`, `duration_s`, `start_progression`, `end_progression`; optional `pages` |
+
+`device_id` is the token's device (the client never sends it). `base_rev` is
+not used: it MAY be sent and is ignored.
+
+```json
+{"op_id": "e5a7…", "type": "session", "action": "add",
+ "id": "6c0e1b52-3f0a-4a29-8a0f-2f6d5b1c7a10",
+ "book_id": "8c1d…",
+ "fields": {"client_started_at": "2026-12-12T07:15:00-08:00", "duration_s": 1260,
+            "start_progression": 0.42, "end_progression": 0.468}}
+```
+
+Result: `{"op_id": "e5a7…", "status": "applied", "id": "6c0e…", "book_id": "8c1d…"}`.
+No `rev` is allocated, so the result has no `rev` member, and a session never
+makes `head_rev` move.
+
+Validation (all failures are `rejected` with `validation_failed`, and the
+problem object's `errors` name the field path):
+
+| Field | Rule |
+| --- | --- |
+| `id` | Required, UUID. |
+| `book_id` / `book` | As for `position` (§7.3): `book_id` must belong to `caller.tenant_id` and not be purged, else `gone`; `"book": {"sha256": "…"}` resolves only in `caller.tenant_id`, else `retry` with `book_not_found`. A removed book is accepted. |
+| `client_started_at` | RFC 3339 with `Z` or an offset. Not after the server's now + 7 days (**S7**), and not before `2000-01-01T00:00:00Z`. |
+| `duration_s` | Integer (not a float, not a boolean), `1 ≤ duration_s ≤ 86400`. |
+| `start_progression`, `end_progression` | Finite JSON numbers in `[0, 1]`. |
+| `pages` | Optional; finite number, `0 ≤ pages ≤ 10000`. |
+
+Unknown keys in `fields` or the envelope are `rejected` with `unknown_field`
+(§7.3).
+
+**Idempotency** is by session `id`, in addition to the usual `op_id` rules
+(§7.3). Within `(caller.user_id, id)`, with `payload_hash` the SHA-256 of the
+canonical JSON of the book reference and `fields` (sorted keys, `op_id`
+excluded, `client_started_at` normalised to UTC `Z`, the client's `pages`
+included only if sent):
+
+- No row: insert it (`applied`).
+- A row exists with the **same** `payload_hash`: insert nothing, and answer
+  `applied` again. A client that lost the response, or re-pushed with a fresh
+  `op_id` after a rebuild of its outbox (§9), can therefore never double-count a
+  session. The row's `pages` estimate is not recomputed.
+- A row exists with a **different** `payload_hash`: `rejected` with code
+  `session_id_reused` (never retried unchanged; the client drops the
+  op and logs it). Nothing is changed.
+
+A session UUID that exists only for another user is unknown to the caller:
+sessions are looked up by `(caller.user_id, id)` only, so the insert succeeds
+and never touches the other user's row.
+
+Because the lookup is by row, not by `applied_ops`, the guarantee does not
+expire when `applied_ops` is pruned (30 days). A replayed `op_id` is handled
+by §7.3 first, so a duplicate never reaches the table.
+
+**Client behaviour.** The recorder writes the session to its outbox when it
+ends and sends it with the next push, in order with the other ops. A session
+whose book is not yet uploaded gets `retry` and is kept like any other op. A
+client that ends a session shorter than 1 s does not record it. The client
+caps its own sessions at 86400 s by closing and starting a new one.
+
+### 24.5 REST: list sessions
+
+`GET /v1/sessions` (scope `read`; `device`, `api` and `agent` tokens, **S6**)
+returns the caller's own raw sessions, so a script can compute anything else.
+
+| Parameter | Rule |
+| --- | --- |
+| `from` | Optional RFC 3339 instant; `client_started_at >= from`. |
+| `to` | Optional RFC 3339 instant; `client_started_at < to`. |
+| `book_id` | Optional UUID; only sessions on that book. No match, whatever the reason, is an empty list. |
+| `limit` | Default 100, max 500 (§2). |
+| `page_token` | Opaque keyset token (§2). A malformed one is `400 bad_request`. |
+
+Sessions come in order `client_started_at ASC, id ASC`. `from` later than or
+equal to `to`, an unparsable value, or a `limit` out of range is
+`422 validation_failed`.
+
+```http
+GET /v1/sessions?from=2026-12-01T00:00:00Z&limit=2
+
+200 OK
+{"sessions": [
+   {"id": "6c0e1b52-3f0a-4a29-8a0f-2f6d5b1c7a10", "book_id": "8c1d…",
+    "device_id": "5f0c…", "client_started_at": "2026-12-12T15:15:00Z",
+    "duration_s": 1260, "start_progression": 0.42, "end_progression": 0.468,
+    "pages": 9.31, "created_at": "2026-12-12T15:37:02Z"}
+ ],
+ "next_page_token": null}
+```
+
+`pages` is `null` when it was not estimated (§24.2). `created_at` is the
+server's insert time. A book's title is not embedded: use `GET /v1/books/{id}`
+(sessions on books the caller can no longer open still list, with their
+`book_id`).
+
+### 24.6 REST: stats
+
+`GET /v1/stats` (scope `read`; `device`, `api` and `agent` tokens) aggregates
+the caller's own sessions and book states. Nothing is cached or stored: it is
+computed on request.
+
+| Parameter | Rule |
+| --- | --- |
+| `from`, `to` | **Required** calendar dates `YYYY-MM-DD`, both inclusive, read in `tz`. `to` before `from`, or more than 1827 days between them inclusive (5 years, **S7**), is `422 validation_failed`, with `errors[].code` `range_too_large` in the latter case. |
+| `group` | `day` (default), `week` (ISO weeks, Monday first), `month` or `year`. |
+| `tz` | An IANA zone name (default `UTC`). Unknown names, and offsets such as `+02:00`, are `422 validation_failed` (`errors[].path` `tz`). |
+
+**Days and time zones** (**default, owner-may-flip**, S5). A session belongs
+to the local calendar date of its `client_started_at` in `tz`, in full: a
+session that crosses midnight is not split. `started_at` and `finished_at`
+dates are already local dates and are used as they are, whatever `tz` is. DST
+and zone rules come from the server's tz database.
+
+**Response** (`200`):
+
+| Member | Meaning |
+| --- | --- |
+| `from`, `to`, `tz`, `group` | The request, normalised. |
+| `as_of` | Today's date in `tz` (from the server clock), which the streaks are measured at. |
+| `buckets` | One entry per bucket intersecting `[from, to]`, in order, **including empty ones** (all zeros). `start` is the bucket's true first date (it can be before `from`, for the first week or month; only sessions and dates inside `[from, to]` are counted). `key` is `YYYY-MM-DD` for `day`, `YYYY-Www` for `week`, `YYYY-MM` for `month`, `YYYY` for `year`. |
+| per bucket / `totals` | `seconds` (sum of `duration_s`), `sessions`, `pages` (sum, a null counting as 0, rounded to 1 decimal), `books_started` (live book states with `started_at` in the bucket and a `status` other than `want`), `books_finished` (live book states with `status = "finished"` and `finished_at` in the bucket). |
+| `totals` also | `active_days` (days with at least one qualifying session, below), `books_read` (distinct books with a session in the range). |
+| `streaks` | `current` and `longest`, each `{"days": n, "start": date\|null, "end": date\|null}`. |
+| `top_authors`, `top_tags` | Up to 10 entries `{"name", "seconds", "books"}`, by seconds descending, then name ascending. |
+| `goals` | `{"books_per_year": n \| null}`, echoed from the caller's preference (§24.7). |
+
+**Streaks** (**default, owner-may-flip**, S3). A day is *qualifying* if it has
+at least one session with `duration_s ≥ 60` (a day of shorter sessions does not
+qualify, but its time still counts in the totals). A streak is a run of
+consecutive qualifying days. Streaks are computed over **all** the caller's
+sessions, regardless of `from` and `to`, as of `as_of`. `longest` is the
+longest run ever (the earliest one if tied); `current` is the run ending on
+`as_of`, or, if `as_of` itself is not (yet) qualifying, the run ending the
+day before, so the streak survives until the day is over. Otherwise
+`{"days": 0, "start": null, "end": null}`.
+
+**Top authors and tags.** Over the sessions in `[from, to]` whose book is in
+`caller.tenant_id` (sessions on books the caller can no longer open are left
+out of the rankings, not of the totals). A book's seconds are credited in
+full to each of its `authors` whose `role` is `null` or `"aut"`, and to each of
+its `tags`, with no splitting. Names are grouped case-insensitively
+(Unicode case folding after NFKC) and shown as first spelled in the book
+metadata. Removed books count; purged ones have no sessions. `books` is the
+number of distinct books behind the entry. No book metadata beyond these names
+leaves the caller's tenant.
+
+**Worked example,** November 2026 by week (a month with a partial first and
+last week). The caller read three books: two by Ursula K. Le Guin, one by
+Octavia E. Butler.
+
+```http
+GET /v1/stats?from=2026-11-01&to=2026-11-30&group=week&tz=America/Los_Angeles
+
+200 OK
+{
+  "from": "2026-11-01", "to": "2026-11-30", "tz": "America/Los_Angeles",
+  "group": "week", "as_of": "2026-11-30",
+  "buckets": [
+    {"key": "2026-W44", "start": "2026-10-26", "seconds": 1800,  "sessions": 1, "pages": 9.0,  "books_started": 0, "books_finished": 0},
+    {"key": "2026-W45", "start": "2026-11-02", "seconds": 9000,  "sessions": 6, "pages": 48.3, "books_started": 1, "books_finished": 0},
+    {"key": "2026-W46", "start": "2026-11-09", "seconds": 12600, "sessions": 9, "pages": 71.0, "books_started": 0, "books_finished": 1},
+    {"key": "2026-W47", "start": "2026-11-16", "seconds": 5400,  "sessions": 4, "pages": 30.2, "books_started": 1, "books_finished": 0},
+    {"key": "2026-W48", "start": "2026-11-23", "seconds": 10800, "sessions": 7, "pages": 66.9, "books_started": 0, "books_finished": 1},
+    {"key": "2026-W49", "start": "2026-11-30", "seconds": 2400,  "sessions": 1, "pages": 12.4, "books_started": 0, "books_finished": 0}
+  ],
+  "totals": {"seconds": 42000, "sessions": 28, "pages": 237.8, "books_started": 2,
+             "books_finished": 2, "active_days": 17, "books_read": 3},
+  "streaks": {"current": {"days": 4, "start": "2026-11-27", "end": "2026-11-30"},
+              "longest": {"days": 9, "start": "2026-11-09", "end": "2026-11-17"}},
+  "top_authors": [{"name": "Ursula K. Le Guin", "seconds": 25800, "books": 2},
+                  {"name": "Octavia E. Butler", "seconds": 16200, "books": 1}],
+  "top_tags": [{"name": "sf", "seconds": 42000, "books": 3},
+               {"name": "hugo", "seconds": 25800, "books": 2}],
+  "goals": {"books_per_year": 24}
+}
+```
+
+Both `from` and `to` are days, so the first bucket's `seconds` counts Sunday
+1 November only. Cost: one indexed range scan per request; the server MAY
+reject a database timeout with `503 unavailable`.
+
+### 24.7 Goal
+
+A reading goal is a user preference, not server state: `goals.books_per_year`
+in `global` scope (§23), a positive integer 1–10000. There is no server
+validation beyond §23's. Stats echo it as `goals.books_per_year` if the live
+entry exists and is such an integer, else `null` (**default, owner-may-flip**,
+S8). To compare, ask for `group=year` and read `books_finished`.
+
+### 24.8 Errors, limits and security
+
+New code: **`session_id_reused`** (`rejected` per-op error on push, §24.4; HTTP
+status never applies because the push itself is `200`). All other errors use
+existing codes (§15):
+
+| Case | Result |
+| --- | --- |
+| Missing/invalid parameters on `GET /v1/sessions` and `/v1/stats` | `422 validation_failed`, `errors[].path` the parameter, `errors[].code` `required`, `invalid` or `range_too_large` |
+| Malformed `page_token` | `400 bad_request` |
+| No `read` scope | `403 insufficient_scope` |
+| Invalid session or book state field in push | `rejected`, `validation_failed` / `unknown_field` |
+| Book not in caller's tenant, or purged | `gone` on push; no route takes a book id for reads |
+
+| Limit (**S7, owner-may-flip**) | Value |
+| --- | --- |
+| `duration_s` | 1 – 86400 |
+| Progression | 0 – 1 |
+| `client_started_at` | not after now + 7 days, not before 2000-01-01 |
+| `pages` (client-sent) | 0 – 10000 |
+| Stats range | 1827 days inclusive (5 years) |
+| `limit` on `GET /v1/sessions` | 500 (default 100) |
+| Ranks | 10 authors, 10 tags |
+| Session ops | within the push limits (500 ops or 4 MiB, §7.3) |
+
+Everything a client sends here is untrusted input: values are validated before
+the transaction, errors never echo request values, and a rejected op writes
+nothing. Queries are parameterised; `tz` is checked against the IANA database
+and never interpolated. As in §22.9 and §23.6, writes re-check the token,
+device and user after taking the write lock. There is no per-user cap on the
+number of sessions in v1; the request-size and push limits bound the rate.
+
+**Tenant isolation.** The table has no `tenant_id`, but nothing in it can cross
+a tenant: reads select `user_id = caller.id`; a push resolves `book_id` and
+`book` only within `caller.tenant_id`; stats join `books` (for authors and
+tags) only within `caller.tenant_id`, so a user who left a team keeps their
+own totals but gets no metadata of the old team's books. A teammate, or
+another tenant, can neither read nor infer another user's sessions (a
+`book_id` filter on someone else's data returns the same empty list as no
+data).
+
+### 24.9 Default index
+
+All are **owner-may-flip**.
+
+| ID | Default |
+| --- | --- |
+| S1 | Sessions are not in the change feed; the app never reads them back (§24.1). |
+| S2 | One current `started_at`/`finished_at` pair per book, no re-read history (§24.3). |
+| S3 | A streak day needs a session of ≥ 60 s; a streak survives until the day ends (§24.6). |
+| S4 | Pages are estimated server-side from the book's indexed text length, 1024 characters per page, capped at one page per 6 s; never recomputed (§24.2). |
+| S5 | A session counts wholly on the local date of its start, in the request's `tz` (§24.6). |
+| S6 | `device`, `api` and `agent` tokens can read sessions and stats; pushing needs `write` as usual (§24.5, §24.6). |
+| S7 | The limits of §24.8. |
+| S8 | The goal is a preference, echoed by stats, with no server logic (§24.7). |
+| S9 | No backfill: history starts when clients send sessions (§24.1). |
