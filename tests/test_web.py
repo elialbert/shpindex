@@ -722,7 +722,12 @@ def test_library_member_badges_are_scoped_and_batched(web, epub_factory, db_engi
         ]
         assert data[str(ids[1])]["members"] == []
         assert data[str(ids[2])]["members"] == [
-            {"name": "sara", "label": "S", "finished": False}
+            {
+                "id": str(users["sara"].id),
+                "name": "sara",
+                "label": "S",
+                "finished": False,
+            }
         ]
     page = web.get("/web/books").text
     for name in ("eli", "emma", "sara"):
