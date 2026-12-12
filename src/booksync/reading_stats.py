@@ -152,7 +152,7 @@ def streaks(days: set[date], as_of: date) -> dict:
     empty = {"days": 0, "start": None, "end": None}
     ordered = sorted(day for day in days if day <= as_of)
     longest = dict(empty)
-    run_start = previous = None
+    previous = None
     runs = []
     for day in ordered:
         if previous is not None and day - previous == timedelta(days=1):
@@ -168,7 +168,6 @@ def streaks(days: set[date], as_of: date) -> dict:
                 "start": start.isoformat(),
                 "end": end.isoformat(),
             }
-    del run_start
     current = dict(empty)
     for start, end in runs:
         if end in (as_of, as_of - timedelta(days=1)):

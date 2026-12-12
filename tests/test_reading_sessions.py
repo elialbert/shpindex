@@ -495,3 +495,27 @@ def test_pull_unaffected_by_sessions(client, readers, epub_factory):
     push(client, reader, session_op(book))
     after = pull(client, reader)
     assert before["head_rev"] == after["head_rev"]
+
+
+def test_migration_round_trip(client, db_engine):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+    from test_migrations import ALEMBIC_INI
+
+    config = Config(str(ALEMBIC_INI))
+    config.set_main_option(
+        "sqlalchemy.url",
+        db_engine.url.render_as_string(hide_password=False).replace("%", "%%"),
+    )
+    command.downgrade(config, "0014_user_prefs")
+    try:
+        with db_engine.connect() as connection:
+            inspector = inspect(connection)
+            assert "reading_sessions" not in inspector.get_table_names()
+            columns = {c["name"] for c in inspector.get_columns("book_states")}
+            assert not columns & {"status", "started_at", "finished_at", "rating"}
+    finally:
+        command.upgrade(config, "head")
+    with db_engine.connect() as connection:
+        assert "reading_sessions" in inspect(connection).get_table_names()
