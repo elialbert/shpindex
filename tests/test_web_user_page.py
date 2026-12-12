@@ -278,7 +278,8 @@ def test_titles_are_escaped(web, epub_factory, db_engine):
 def test_anonymous_cannot_view(web, scene, db_engine):
     anon = Browser(web.app)
     response = anon.get(f"/web/u/{ids(db_engine)['eli']}")
-    assert response.status_code in (303, 401)
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("/login")
     assert "Now Reading Book" not in response.text
 
 

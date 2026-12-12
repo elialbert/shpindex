@@ -3026,7 +3026,8 @@ change is additive, and older clients ignore the new fields. Choices marked
   page `/web/u/{user_id}` shows approximate figures (rounded time and pages,
   streak, books finished) and the books being read or finished to the user
   themself and to active teammates of the same tenant who have
-  `share_with_team` on; anyone else, and unknown ids, get `404`. Titles of books
+  `share_with_team` on; any other signed-in viewer, and unknown ids, get `404`;
+  an anonymous request gets the web UI's usual redirect to `/web/login`. Titles of books
   outside the viewer's tenant or removed are never shown, only counted as
   "N other books", and no raw session is listed. The API is unchanged.
 - Sessions are **write-only from the app**: they are pushed up and never
