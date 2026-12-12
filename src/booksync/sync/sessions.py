@@ -35,8 +35,10 @@ _instant = TypeAdapter(AwareDatetime)
 
 
 INSTANT_RE = re.compile(
-    r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-]\d{2}:\d{2})"
+    r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})"
 )
+
+FRACTION_RE = re.compile(r"\.\d+")
 
 
 def parse_instant(value: object) -> datetime:
@@ -47,7 +49,9 @@ def parse_instant(value: object) -> datetime:
     if not isinstance(value, str) or not INSTANT_RE.fullmatch(value):
         raise ValueError("instant")
     try:
-        return _instant.validate_strings(value).astimezone(UTC)
+        # Python parses at most microseconds; extra digits are truncated.
+        trimmed = FRACTION_RE.sub(lambda m: m.group(0)[:7], value, count=1)
+        return _instant.validate_strings(trimmed).astimezone(UTC)
     except (ValidationError, OverflowError) as error:
         raise ValueError("instant") from error
 

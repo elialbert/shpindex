@@ -66,7 +66,14 @@ def sessions_endpoint(
             raise invalid("book_id") from error
     if not re.fullmatch(r"[0-9]{1,4}", limit) or not 1 <= int(limit) <= 500:
         raise invalid("limit")
-    bounded(page_token, "page_token", 8192)
+    if page_token is not None and len(page_token) > 8192:
+        raise ApiError(
+            400,
+            "bad_request",
+            "Bad request",
+            "Invalid page token.",
+            errors=[{"path": "page_token", "code": "invalid"}],
+        )
     with tenant_read_snapshot(session, principal.user_id):
         return list_sessions(
             session,

@@ -467,3 +467,21 @@ def test_migration_populated_downgrade_and_upgrade(
             connection.execute(
                 text(f"UPDATE book_states SET {column} = {value}"),
             )
+
+
+def test_oversized_page_token_is_400_bad_request(client, readers):
+    response = list_sessions(client, readers[0], page_token="A" * 8193)
+    assert response.status_code == 400, response.text
+    assert response.json()["code"] == "bad_request"
+
+
+def test_long_fraction_instant_accepted_in_push_and_filter(
+    client, readers, epub_factory
+):
+    reader = readers[0]
+    book = upload(client, reader, epub_factory)
+    stamp = "2026-12-12T15:15:00.1234567890Z"
+    result = result_of(push(client, reader, session_op(book, client_started_at=stamp)))
+    assert result["status"] == "applied", result
+    response = list_sessions(client, reader, **{"from": stamp})
+    assert response.status_code == 200, response.text
