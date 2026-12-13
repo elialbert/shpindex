@@ -1,7 +1,7 @@
 ---
 id: 47
 title: Diagnostics — accept kinds crash / metrics / report
-owner: unassigned
+owner: claude-sonnet (coordinator t1b)
 depends-on: [45]
 branch: task/47-diagnostics-kinds
 ---
