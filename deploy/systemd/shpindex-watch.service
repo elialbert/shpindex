@@ -1,0 +1,11 @@
+[Unit]
+Description=shpindex prod health watch (read-only)
+
+[Service]
+Type=oneshot
+# Adjust if the prod checkout lives elsewhere.
+WorkingDirectory=%h/shpindex-server
+Environment=PROJECT=shpindex URL=http://127.0.0.1:8027 HC_TARGET=t1b
+ExecStart=%h/shpindex-server/scripts/prod-watch.sh
+# exit 1 just means "currently failing"; the alert was already sent.
+SuccessExitStatus=1
