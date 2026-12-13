@@ -3458,7 +3458,7 @@ when it is `true`. Any other caller gets `403 forbidden` from both endpoints
 below, and agent credentials are never allowed.
 
 `POST /v1/diagnostics` (`write` scope; `Content-Encoding: gzip` accepted):
-`{device_id, app_version, build, kind: "perf"|"log", batch_seq, lines: [{ts, text}]}`
+`{device_id, app_version, build, kind: "perf"|"log"|"crash"|"metrics"|"report", batch_seq, lines: [{ts, text}]}`
 returns `200 {"accepted": n, "duplicate": bool}`. A batch is identified by
 `(user, device_id, kind, batch_seq)`; a receipt row (kept 90 days, independent of retained
 lines) makes the key one-shot: any replay, even empty, pruned or with different
@@ -3473,7 +3473,7 @@ oversized (`413`) bodies count.
 | Lines per batch | 5000 (`422`) |
 | Bytes per line | 4096 (longer text is truncated) |
 | Requests | 60 per hour per user (`429`, `Retry-After`); every request from an allow-listed user counts, including replays and rejects |
-| Retention | rows older than 30 days, and rows beyond the newest 200000 per user, are deleted on insert |
+| Retention | rows older than 30 days (`report` rows: 1 year, since they are explicit user reports), and rows beyond the newest 200000 per user, are deleted on insert |
 
 `GET /v1/diagnostics?kind=&since=&limit=` (`read` scope) returns
 `{"items": [...]}` of **the caller's own** rows only (newest `limit`, default

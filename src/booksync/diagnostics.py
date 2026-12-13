@@ -9,7 +9,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, StrictInt, StrictStr, ValidationError
-from sqlalchemy import Engine, delete, select, text
+from sqlalchemy import Engine, delete, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -21,9 +21,13 @@ MAX_LINES = 5000
 MAX_LINE_BYTES = 4096
 REQUESTS_PER_HOUR = 60
 RETENTION = timedelta(days=30)
+REPORT_RETENTION = timedelta(days=365)
 RECEIPT_RETENTION = timedelta(days=90)
 MAX_ROWS_PER_USER = 200_000
 CHUNK = 1000
+
+
+Kind = Literal["perf", "log", "crash", "metrics", "report"]
 
 
 class Line(BaseModel):
@@ -35,7 +39,7 @@ class Batch(BaseModel):
     device_id: StrictStr = Field(min_length=1, max_length=64)
     app_version: StrictStr = Field(max_length=64)
     build: StrictStr = Field(max_length=64)
-    kind: Literal["perf", "log"]
+    kind: Kind
     batch_seq: StrictInt = Field(ge=0, le=2**62)
     lines: list[Line] = Field(max_length=MAX_LINES)
 
@@ -214,7 +218,11 @@ def prune(session: Session, user_id: UUID) -> None:
     session.execute(
         delete(Diagnostic).where(
             Diagnostic.user_id == user_id,
-            Diagnostic.received_at < datetime.now(UTC) - RETENTION,
+            or_(
+                (Diagnostic.kind != "report")
+                & (Diagnostic.received_at < datetime.now(UTC) - RETENTION),
+                Diagnostic.received_at < datetime.now(UTC) - REPORT_RETENTION,
+            ),
         )
     )
     cutoff = session.scalar(

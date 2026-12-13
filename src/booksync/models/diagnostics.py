@@ -38,7 +38,9 @@ class Diagnostic(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "device_id", "kind", "batch_seq", "line_no"),
-        CheckConstraint("kind IN ('perf', 'log')", name="kind"),
+        CheckConstraint(
+            "kind IN ('perf', 'log', 'crash', 'metrics', 'report')", name="kind"
+        ),
         Index("ix_diagnostics_user_id_id", "user_id", "id"),
         Index("ix_diagnostics_user_received", "user_id", "received_at"),
     )

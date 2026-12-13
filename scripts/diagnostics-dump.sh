@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Read-only dump of uploaded diagnostics for one user (spec §25).
 #   COMPOSE_PROJECT_NAME=shpindex scripts/diagnostics-dump.sh eli --kind perf --since 1h
-# Options: --kind perf|log   --since N{m,h,d}   --limit N (default 500)
+# Options: --kind perf|log|crash|metrics|report   --since N{m,h,d}   --limit N (default 500)
 # Runs one SELECT through `docker compose exec` + psql. The username and filters
 # are bound as psql variables (never interpolated into the SQL text), the session
 # is read-only, and nothing about tokens is selected.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { echo "usage: $0 USERNAME [--kind perf|log] [--since 1h] [--limit N]" >&2; exit 2; }
+usage() { echo "usage: $0 USERNAME [--kind perf|log|crash|metrics|report] [--since 1h] [--limit N]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 user=$1; shift
 kind=""; since=""; limit=500
@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
-case $kind in ""|perf|log) ;; *) echo "bad --kind" >&2; exit 2 ;; esac
+case $kind in ""|perf|log|crash|metrics|report) ;; *) echo "bad --kind" >&2; exit 2 ;; esac
 [[ $limit =~ ^[0-9]{1,5}$ ]] && [ "$limit" -ge 1 ] || { echo "bad --limit" >&2; exit 2; }
 interval=""
 if [ -n "$since" ]; then

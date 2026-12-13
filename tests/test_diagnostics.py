@@ -525,3 +525,63 @@ def test_me_flag_false_for_agent_and_read_only_tokens(diag, db_engine):
     assert me("agent", ["read", "write"]) is False
     assert me("api", ["read"]) is False
     assert me("api", ["read", "write"]) is True
+
+
+@pytest.mark.parametrize("kind", ["crash", "metrics", "report"])
+def test_new_kinds_are_accepted_and_readable(diag, db_engine, kind):
+    assert post(diag, diag.listed, body(1, kind=kind)).json() == {
+        "accepted": 1,
+        "duplicate": False,
+    }
+    assert [r.kind for r in rows(db_engine)] == [kind]
+    got = diag.get(f"{URL}?kind={kind}", headers=diag.listed.headers).json()["items"]
+    assert [i["kind"] for i in got] == [kind]
+
+
+def test_unknown_kind_is_still_rejected(diag, db_engine):
+    assert post(diag, diag.listed, body(1, kind="other")).status_code == 422
+    r = diag.get(URL + "?kind=other", headers=diag.listed.headers)
+    assert r.status_code == 422
+    assert rows(db_engine) == []
+
+
+def test_report_rows_survive_30_day_prune_but_not_one_year(diag, db_engine):
+    for seq, kind in enumerate(["perf", "report", "crash", "report"]):
+        lines = [{"ts": "t", "text": f"{kind}-{seq}"}]
+        assert post(diag, diag.listed, body(seq, kind=kind, lines=lines)).is_success
+    ages = {"perf-0": 31, "report-1": 31, "crash-2": 31, "report-3": 366}
+    with db_engine.begin() as c:
+        for name, days in ages.items():
+            c.execute(
+                text("UPDATE diagnostics SET received_at = :t WHERE text = :n"),
+                {"t": datetime.now(UTC) - timedelta(days=days), "n": name},
+            )
+    assert post(
+        diag, diag.listed, body(9, lines=[{"ts": "t", "text": "new"}])
+    ).is_success
+    assert sorted(r.text for r in rows(db_engine)) == ["new", "report-1"]
+
+
+def test_report_rows_count_toward_row_cap(diag, db_engine, monkeypatch):
+    monkeypatch.setattr("booksync.diagnostics.MAX_ROWS_PER_USER", 3)
+    for seq, kind in enumerate(["report", "perf", "perf"]):
+        lines = [{"ts": "t", "text": f"{seq}-{i}"} for i in range(2)]
+        assert post(diag, diag.listed, body(seq, kind=kind, lines=lines)).is_success
+    texts = [r.text for r in sorted(rows(db_engine), key=lambda r: r.id)]
+    assert texts == ["1-1", "2-0", "2-1"]
+
+
+def test_kind_migration_up_down(db_engine, database_url, library_users):
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    command.downgrade(config, "0016_diagnostics")
+    insert_report = text(
+        "INSERT INTO diagnostics (user_id, device_id, kind, app_version, build,"
+        " batch_seq, line_no, ts, text) SELECT id, 'd', 'report', '1', '1', 1, 0,"
+        " 't', 'x' FROM users LIMIT 1"
+    )
+    with db_engine.begin() as c:
+        c.execute(text("DELETE FROM diagnostics"))
+        with pytest.raises(Exception, match="ck_diagnostics_kind"):
+            c.execute(insert_report)
+    command.upgrade(config, "head")

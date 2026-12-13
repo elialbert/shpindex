@@ -1,6 +1,6 @@
 """Diagnostics upload and own-rows read (§25)."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from booksync.auth.dependencies import Principal, require_scope
 from booksync.db import get_session
 from booksync.diagnostics import (
+    Kind,
     decode_body,
     list_rows,
     parse_batch,
@@ -51,7 +52,7 @@ def read_diagnostics(
     request: Request,
     principal: Annotated[Principal, Depends(require_scope("read"))],
     session: Db,
-    kind: Literal["perf", "log"] | None = None,
+    kind: Kind | None = None,
     since: Annotated[str | None, Query(max_length=64)] = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
 ) -> dict:
