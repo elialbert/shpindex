@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from booksync.auth.tokens import resolve_token
+from booksync.diagnostics import charge_rate_limit
 from booksync.errors import ApiError, problem_response
 from booksync.models import Device, RequestBudget, Token, User
 
@@ -172,8 +173,18 @@ async def budget_middleware(
             with Session(request.app.state.engine) as session:
                 user, device, token = resolve_token(session, secret)
                 token_id, user_id, agent = token.id, user.id, token.kind == "agent"
+                # Diagnostics uploads are budgeted here, before the body is
+                # buffered, so oversized or malformed requests count too.
+                diagnostics = (
+                    request.method == "POST"
+                    and path == "/v1/diagnostics"
+                    and not agent
+                    and request.app.state.settings.diagnostics_allowed(user.username)
+                )
             # Authentication's read connection has been released before the
             # independent reservation transaction, including under concurrency.
+            if diagnostics:
+                charge_rate_limit(request.app.state.engine, user_id)
             library = bool(
                 re.fullmatch(
                     r"/v1/devices/[^/]+/library(?:/desired|/report|/activity)?", path

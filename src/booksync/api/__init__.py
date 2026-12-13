@@ -6,6 +6,7 @@ from booksync.api.books import router as books_router
 from booksync.api.collections import router as collections_router
 from booksync.api.credentials import router as credentials_router
 from booksync.api.device_library import router as device_library_router
+from booksync.api.diagnostics import router as diagnostics_router
 from booksync.api.prefs import router as prefs_router
 from booksync.api.reading import router as reading_router
 from booksync.api.search import router as search_router
@@ -59,3 +60,4 @@ router.include_router(prefs_router)
 router.include_router(reading_router)
 
 router.include_router(device_library_router)
+router.include_router(diagnostics_router)

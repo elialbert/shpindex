@@ -9,6 +9,7 @@ from booksync.models.device_library import (
     DeviceLibraryReport,
     RequestBudget,
 )
+from booksync.models.diagnostics import Diagnostic, DiagnosticBatch
 from booksync.models.library import Blob, Book, BookFile, Upload
 from booksync.models.prefs import UserPref
 from booksync.models.search import BookText
@@ -34,6 +35,8 @@ __all__ = [
     "BookFile",
     "BookText",
     "Device",
+    "Diagnostic",
+    "DiagnosticBatch",
     "SyncState",
     "TeamVisibilityTombstone",
     "Tenant",

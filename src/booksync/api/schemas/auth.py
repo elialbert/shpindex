@@ -52,3 +52,4 @@ class MeResult(BaseModel):
     share_with_team: bool
     device: DeviceInfo
     scopes: list[str]
+    diagnostics_upload: bool = False

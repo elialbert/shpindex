@@ -36,7 +36,8 @@ Contents: [1 Principles](#1-principles) ·
 [21 Agent-managed device library](#21-agent-managed-device-library) ·
 [22 Collections](#22-collections) ·
 [23 User preferences](#23-user-preferences) ·
-[24 Reading stats](#24-reading-sessions-reading-status-and-stats)
+[24 Reading stats](#24-reading-sessions-reading-status-and-stats) ·
+[25 Diagnostics](#25-diagnostics-ingest)
 
 ## 1. Principles
 
@@ -3444,3 +3445,43 @@ All are **owner-may-flip**.
 | S8 | The goal is a preference, echoed by stats, with no server logic (§24.7). |
 | S9 | No backfill: history starts when clients send sessions (§24.1). |
 | S10 | The web user page is visible to the user and active, sharing teammates only; unshared titles are counted, not named (§24.1). |
+
+## 25. Diagnostics ingest
+
+An opt-in channel for the app's performance and application logs, so an
+operator who controls both sides need not copy and paste them. **Off by
+default:** `BOOKSYNC_DIAGNOSTICS_USERS` is a comma-separated list of usernames
+(case-insensitive); empty or unset disables it for everyone. `GET /v1/me`
+returns `diagnostics_upload: true|false` for the caller (true only for an
+allow-listed, non-agent credential with `write` scope); the app uploads only
+when it is `true`. Any other caller gets `403 forbidden` from both endpoints
+below, and agent credentials are never allowed.
+
+`POST /v1/diagnostics` (`write` scope; `Content-Encoding: gzip` accepted):
+`{device_id, app_version, build, kind: "perf"|"log", batch_seq, lines: [{ts, text}]}`
+returns `200 {"accepted": n, "duplicate": bool}`. A batch is identified by
+`(user, device_id, kind, batch_seq)`; a receipt row (kept 90 days, independent of retained
+lines) makes the key one-shot: any replay, even empty, pruned or with different
+lines, stores nothing and returns `{"accepted": 0, "duplicate": true}`, so
+clients may retry freely. Receipt, insert and retention pruning run under a
+per-user lock. The request budget is charged before the body is read, so
+oversized (`413`) bodies count.
+
+| Limit | Value |
+| --- | --- |
+| Decompressed body | 1 MiB (`413 payload_too_large`; inflation stops at the cap, so a gzip bomb is never fully expanded) |
+| Lines per batch | 5000 (`422`) |
+| Bytes per line | 4096 (longer text is truncated) |
+| Requests | 60 per hour per user (`429`, `Retry-After`); every request from an allow-listed user counts, including replays and rejects |
+| Retention | rows older than 30 days, and rows beyond the newest 200000 per user, are deleted on insert |
+
+`GET /v1/diagnostics?kind=&since=&limit=` (`read` scope) returns
+`{"items": [...]}` of **the caller's own** rows only (newest `limit`, default
+200, max 1000, oldest first; `since` is an RFC 3339 instant on server receive
+time). `ts` is stored as sent. Operators read any user's rows with
+`scripts/diagnostics-dump.sh <username> [--kind] [--since 1h] [--limit]`
+(read-only SQL through `docker compose exec`). Storage is the `diagnostics`
+table (`user_id`, `device_id`, `kind`, `app_version`, `build`, `batch_seq`,
+`line_no`, `ts`, `text`, `received_at`; unique on the batch key plus `line_no`).
+Bodies are untrusted: NUL bytes are stripped, errors never echo input, and
+rows are always selected by `user_id = caller.id`.

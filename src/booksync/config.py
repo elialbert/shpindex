@@ -25,10 +25,17 @@ class Settings(BaseSettings):
     upload_chunk_size: int = Field(default=8388608, gt=0)
     tombstone_retention_days: int = Field(default=180, gt=0)
     jobs_enabled: bool = True
+    # Comma-separated usernames allowed to upload diagnostics (§25). Empty = off.
+    diagnostics_users: str = ""
     trusted_proxies: list[IPv4Network | IPv6Network] = Field(default_factory=list)
     log_level: Literal["critical", "error", "warning", "info", "debug", "trace"] = (
         "info"
     )
+
+    def diagnostics_allowed(self, username: str) -> bool:
+        listed = {n.strip().lower() for n in self.diagnostics_users.split(",")}
+        listed.discard("")
+        return username.lower() in listed
 
     @model_validator(mode="after")
     def spool_dir_outside_data_dir(self) -> "Settings":
