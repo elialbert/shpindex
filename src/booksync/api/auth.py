@@ -50,15 +50,18 @@ def logout_endpoint(
     session.commit()
 
 
-def _me(user: User, device: Device, scopes: list[str], request: Request) -> MeResult:
+def _me(user: User, device: Device, principal: Principal, request: Request) -> MeResult:
     return MeResult(
         user=UserInfo.model_validate(user),
         tenant_id=user.tenant_id,
         share_with_team=user.share_with_team,
         device=DeviceInfo.model_validate(device),
-        scopes=scopes,
-        diagnostics_upload=request.app.state.settings.diagnostics_allowed(
-            user.username
+        scopes=principal.scopes,
+        # Mirrors POST /v1/diagnostics: allow-listed, not an agent, write scope.
+        diagnostics_upload=(
+            principal.token_kind != "agent"
+            and "write" in principal.scopes
+            and request.app.state.settings.diagnostics_allowed(user.username)
         ),
     )
 
@@ -72,7 +75,7 @@ def me_endpoint(
     with tenant_read_snapshot(session, principal.user_id):
         user = session.get(User, principal.user_id)
         device = session.get(Device, principal.device_id)
-        return _me(user, device, principal.scopes, request)
+        return _me(user, device, principal, request)
 
 
 @router.patch("/me")
@@ -95,6 +98,6 @@ def patch_me_endpoint(
         )
     user = set_share_with_team(session, principal.user_id, share)
     device = session.get(Device, principal.device_id)
-    result = _me(user, device, principal.scopes, request)
+    result = _me(user, device, principal, request)
     session.commit()
     return result

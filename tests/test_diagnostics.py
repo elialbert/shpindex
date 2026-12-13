@@ -382,3 +382,146 @@ def test_migration_up_down(db_engine, database_url):
     command.upgrade(config, "head")
     with Session(db_engine) as s:
         assert s.scalar(select(func.count()).select_from(Diagnostic)) == 0
+
+
+def test_rejected_oversize_bodies_consume_budget(diag, db_engine):
+    big = b"x" * (4 * 1024**2 + 1)
+    for _ in range(3):
+        assert post(diag, diag.listed, None, raw=big).status_code == 413
+    # Declared-length rejection (no body sent) is charged as well.
+    headers = {**diag.listed.headers, "Content-Type": "application/json"}
+    lied = {**headers, "Content-Length": str(10 * 1024**2)}
+    assert diag.post(URL, content=b"{}", headers=lied).status_code in {400, 413}
+    with db_engine.connect() as c:
+        count = c.scalar(
+            text("SELECT count FROM request_budgets WHERE key LIKE 'diagnostics:%'")
+        )
+    assert count >= 3
+    for _ in range(60):
+        post(diag, diag.listed, None, raw=big)
+    assert post(diag, diag.listed, body(1)).status_code == 429
+
+
+def test_batch_key_is_idempotent_even_with_different_lines(diag, db_engine):
+    one = body(7, lines=[{"ts": "t", "text": "a"}])
+    two = body(7, lines=[{"ts": "t", "text": "a"}, {"ts": "t", "text": "b"}])
+    assert post(diag, diag.listed, one).json()["accepted"] == 1
+    again = post(diag, diag.listed, two)
+    assert again.json() == {"accepted": 0, "duplicate": True}
+    assert [r.text for r in rows(db_engine)] == ["a"]
+
+
+def test_empty_batch_reserves_its_key(diag, db_engine):
+    assert post(diag, diag.listed, body(8, lines=[])).json() == {
+        "accepted": 0,
+        "duplicate": False,
+    }
+    assert post(diag, diag.listed, body(8, lines=[])).json()["duplicate"] is True
+    assert post(diag, diag.listed, body(8)).json() == {
+        "accepted": 0,
+        "duplicate": True,
+    }
+    assert rows(db_engine) == []
+
+
+def test_pruned_batch_cannot_be_reinserted_by_retry(diag, db_engine):
+    assert post(diag, diag.listed, body(9)).json()["accepted"] == 1
+    with db_engine.begin() as c:
+        c.execute(text("DELETE FROM diagnostics"))
+    assert post(diag, diag.listed, body(9)).json() == {
+        "accepted": 0,
+        "duplicate": True,
+    }
+    assert rows(db_engine) == []
+
+
+def test_old_receipts_are_pruned(diag, db_engine):
+    assert post(diag, diag.listed, body(10)).is_success
+    old = datetime.now(UTC) - timedelta(days=91)
+    with db_engine.begin() as c:
+        c.execute(text("UPDATE diagnostic_batches SET received_at = :t"), {"t": old})
+    assert post(diag, diag.listed, body(11)).is_success
+    with db_engine.connect() as c:
+        seqs = c.scalars(text("SELECT batch_seq FROM diagnostic_batches")).all()
+    assert seqs == [11]
+
+
+def test_store_serializes_per_user(diag, db_engine):
+    """A batch waits for the user's advisory lock, so insert+prune never interleave."""
+    import threading
+
+    from booksync.diagnostics import Batch, store_batch, user_lock_key
+
+    user_id = diag.listed.user_id
+    batch = Batch.model_validate(body(12))
+    done = threading.Event()
+
+    def run():
+        with Session(db_engine) as s:
+            store_batch(s, user_id, batch)
+        done.set()
+
+    with db_engine.connect() as holder:
+        holder.execute(
+            text("SELECT pg_advisory_lock(:k)"), {"k": user_lock_key(user_id)}
+        )
+        thread = threading.Thread(target=run)
+        thread.start()
+        assert not done.wait(0.7)
+        holder.execute(
+            text("SELECT pg_advisory_unlock(:k)"), {"k": user_lock_key(user_id)}
+        )
+    assert done.wait(10)
+    thread.join()
+    assert len(rows(db_engine)) == 1
+
+
+def test_concurrent_batches_respect_row_cap(diag, db_engine, monkeypatch):
+    import threading
+
+    from booksync.diagnostics import Batch, store_batch
+
+    monkeypatch.setattr("booksync.diagnostics.MAX_ROWS_PER_USER", 10)
+    user_id = diag.listed.user_id
+    for seq in range(2):
+        lines = [{"ts": "t", "text": f"{seq}-{i}"} for i in range(5)]
+        with Session(db_engine) as s:
+            store_batch(s, user_id, Batch.model_validate(body(seq, lines=lines)))
+    errors = []
+
+    def run(seq):
+        try:
+            lines = [{"ts": "t", "text": f"c{seq}-{i}"} for i in range(5)]
+            with Session(db_engine) as s:
+                store_batch(s, user_id, Batch.model_validate(body(seq, lines=lines)))
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+
+    threads = [threading.Thread(target=run, args=(seq,)) for seq in (10, 11)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(rows(db_engine, user_id)) == 10
+
+
+def test_me_flag_false_for_agent_and_read_only_tokens(diag, db_engine):
+    from booksync.auth.tokens import mint_token
+
+    def me(kind, scopes):
+        with Session(db_engine) as s:
+            secret, _ = mint_token(
+                s,
+                user_id=diag.listed.user_id,
+                device_id=diag.listed.device_id,
+                kind=kind,
+                scopes=scopes,
+            )
+            s.commit()
+        headers = {"Authorization": f"Bearer {secret}"}
+        return diag.get("/v1/me", headers=headers).json()["diagnostics_upload"]
+
+    assert me("agent", ["read", "write"]) is False
+    assert me("api", ["read"]) is False
+    assert me("api", ["read", "write"]) is True

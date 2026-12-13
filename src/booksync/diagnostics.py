@@ -1,5 +1,6 @@
 """Diagnostics ingest (§25): bounded decoding, rate limit, idempotent storage."""
 
+import hashlib
 import json
 import time
 import zlib
@@ -13,13 +14,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from booksync.errors import ApiError
-from booksync.models import Diagnostic, RequestBudget
+from booksync.models import Diagnostic, DiagnosticBatch, RequestBudget
 
 MAX_DECOMPRESSED_BYTES = 1024 * 1024
 MAX_LINES = 5000
 MAX_LINE_BYTES = 4096
 REQUESTS_PER_HOUR = 60
 RETENTION = timedelta(days=30)
+RECEIPT_RETENTION = timedelta(days=90)
 MAX_ROWS_PER_USER = 200_000
 CHUNK = 1000
 
@@ -142,9 +144,38 @@ def charge_rate_limit(engine: Engine, user_id: UUID) -> None:
         )
 
 
-def store_batch(session: Session, user_id: UUID, batch: Batch) -> int:
-    """Insert new lines; a replayed (device, kind, batch_seq) inserts nothing."""
+def user_lock_key(user_id: UUID) -> int:
+    """Signed 63-bit advisory-lock key serializing one user's diagnostics writes."""
+    digest = hashlib.sha256(f"diagnostics:{user_id}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") >> 1
+
+
+def store_batch(session: Session, user_id: UUID, batch: Batch) -> tuple[int, bool]:
+    """Insert a batch's lines once; returns (accepted lines, was a replay).
+
+    The receipt row is the idempotency key, so it holds even for empty batches,
+    after pruning, and when a retry carries a different number of lines. The
+    per-user advisory lock serializes receipt, insert and prune, so concurrent
+    batches cannot push the user past the retention cap.
+    """
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(:key)"), {"key": user_lock_key(user_id)}
+    )
     device_id = clean(batch.device_id)
+    receipt = session.scalar(
+        insert(DiagnosticBatch)
+        .values(
+            user_id=user_id,
+            device_id=device_id,
+            kind=batch.kind,
+            batch_seq=batch.batch_seq,
+        )
+        .on_conflict_do_nothing()
+        .returning(DiagnosticBatch.batch_seq)
+    )
+    if receipt is None:
+        session.rollback()  # releases the lock
+        return 0, True
     accepted = 0
     for start in range(0, len(batch.lines), CHUNK):
         rows = [
@@ -170,10 +201,16 @@ def store_batch(session: Session, user_id: UUID, batch: Batch) -> int:
         accepted += len(inserted.all())
     prune(session, user_id)
     session.commit()
-    return accepted
+    return accepted, False
 
 
 def prune(session: Session, user_id: UUID) -> None:
+    session.execute(
+        delete(DiagnosticBatch).where(
+            DiagnosticBatch.user_id == user_id,
+            DiagnosticBatch.received_at < datetime.now(UTC) - RECEIPT_RETENTION,
+        )
+    )
     session.execute(
         delete(Diagnostic).where(
             Diagnostic.user_id == user_id,

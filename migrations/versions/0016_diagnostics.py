@@ -43,6 +43,29 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint("kind IN ('perf', 'log')", name=op.f("ck_diagnostics_kind")),
     )
+    op.create_table(
+        "diagnostic_batches",
+        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id"), nullable=False),
+        sa.Column("device_id", sa.Text(), nullable=False),
+        sa.Column("kind", sa.Text(), nullable=False),
+        sa.Column("batch_seq", sa.BigInteger(), nullable=False),
+        sa.Column(
+            "received_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.PrimaryKeyConstraint(
+            "user_id",
+            "device_id",
+            "kind",
+            "batch_seq",
+            name=op.f("pk_diagnostic_batches"),
+        ),
+    )
+    op.create_index(
+        "ix_diagnostic_batches_received", "diagnostic_batches", ["received_at"]
+    )
     op.create_index("ix_diagnostics_user_id_id", "diagnostics", ["user_id", "id"])
     op.create_index(
         "ix_diagnostics_user_received", "diagnostics", ["user_id", "received_at"]
@@ -50,4 +73,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_table("diagnostic_batches")
     op.drop_table("diagnostics")

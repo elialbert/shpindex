@@ -9,7 +9,6 @@ from starlette.concurrency import run_in_threadpool
 from booksync.auth.dependencies import Principal, require_scope
 from booksync.db import get_session
 from booksync.diagnostics import (
-    charge_rate_limit,
     decode_body,
     list_rows,
     parse_batch,
@@ -36,14 +35,15 @@ async def upload_diagnostics(
     session: Db,
 ) -> dict:
     require_allowed(request, principal)
-    await run_in_threadpool(
-        charge_rate_limit, request.app.state.engine, principal.user_id
-    )
+    # The hourly budget was already charged by the budget middleware, before
+    # the body was buffered, so oversized bodies count too.
     # BodyLimitMiddleware has already bounded the (compressed) body to 4 MiB.
     raw = await request.body()
     batch = parse_batch(decode_body(raw, request.headers.get("content-encoding")))
-    accepted = await run_in_threadpool(store_batch, session, principal.user_id, batch)
-    return {"accepted": accepted, "duplicate": accepted == 0 and bool(batch.lines)}
+    accepted, duplicate = await run_in_threadpool(
+        store_batch, session, principal.user_id, batch
+    )
+    return {"accepted": accepted, "duplicate": duplicate}
 
 
 @router.get("/diagnostics")

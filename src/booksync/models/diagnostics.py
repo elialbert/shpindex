@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
     func,
@@ -40,4 +41,23 @@ class Diagnostic(Base):
         CheckConstraint("kind IN ('perf', 'log')", name="kind"),
         Index("ix_diagnostics_user_id_id", "user_id", "id"),
         Index("ix_diagnostics_user_received", "user_id", "received_at"),
+    )
+
+
+class DiagnosticBatch(Base):
+    """Receipt that a batch key was accepted, independent of retained lines."""
+
+    __tablename__ = "diagnostic_batches"
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    device_id: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    batch_seq: Mapped[int] = mapped_column(BigInteger)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("user_id", "device_id", "kind", "batch_seq"),
+        Index("ix_diagnostic_batches_received", "received_at"),
     )

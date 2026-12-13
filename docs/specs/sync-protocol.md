@@ -3452,15 +3452,20 @@ An opt-in channel for the app's performance and application logs, so an
 operator who controls both sides need not copy and paste them. **Off by
 default:** `BOOKSYNC_DIAGNOSTICS_USERS` is a comma-separated list of usernames
 (case-insensitive); empty or unset disables it for everyone. `GET /v1/me`
-returns `diagnostics_upload: true|false` for the caller; the app uploads only
+returns `diagnostics_upload: true|false` for the caller (true only for an
+allow-listed, non-agent credential with `write` scope); the app uploads only
 when it is `true`. Any other caller gets `403 forbidden` from both endpoints
 below, and agent credentials are never allowed.
 
 `POST /v1/diagnostics` (`write` scope; `Content-Encoding: gzip` accepted):
 `{device_id, app_version, build, kind: "perf"|"log", batch_seq, lines: [{ts, text}]}`
 returns `200 {"accepted": n, "duplicate": bool}`. A batch is identified by
-`(user, device_id, kind, batch_seq)`; a replay stores nothing and returns
-`{"accepted": 0, "duplicate": true}`, so clients may retry freely.
+`(user, device_id, kind, batch_seq)`; a receipt row (kept 90 days, independent of retained
+lines) makes the key one-shot: any replay, even empty, pruned or with different
+lines, stores nothing and returns `{"accepted": 0, "duplicate": true}`, so
+clients may retry freely. Receipt, insert and retention pruning run under a
+per-user lock. The request budget is charged before the body is read, so
+oversized (`413`) bodies count.
 
 | Limit | Value |
 | --- | --- |
