@@ -1,7 +1,7 @@
 ---
 id: 45
 title: Diagnostics ingest — perf + app logs from allow-listed accounts
-owner: unassigned
+owner: claude (coordinator t1b)
 depends-on: []
 branch: task/45-diagnostics-ingest
 ---
