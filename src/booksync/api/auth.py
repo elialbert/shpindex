@@ -50,29 +50,34 @@ def logout_endpoint(
     session.commit()
 
 
-def _me(user: User, device: Device, scopes: list[str]) -> MeResult:
+def _me(user: User, device: Device, scopes: list[str], request: Request) -> MeResult:
     return MeResult(
         user=UserInfo.model_validate(user),
         tenant_id=user.tenant_id,
         share_with_team=user.share_with_team,
         device=DeviceInfo.model_validate(device),
         scopes=scopes,
+        diagnostics_upload=request.app.state.settings.diagnostics_allowed(
+            user.username
+        ),
     )
 
 
 @router.get("/me")
 def me_endpoint(
+    request: Request,
     principal: Annotated[Principal, Depends(require_scope("read"))],
     session: Annotated[Session, Depends(get_session)],
 ) -> MeResult:
     with tenant_read_snapshot(session, principal.user_id):
         user = session.get(User, principal.user_id)
         device = session.get(Device, principal.device_id)
-        return _me(user, device, principal.scopes)
+        return _me(user, device, principal.scopes, request)
 
 
 @router.patch("/me")
 def patch_me_endpoint(
+    request: Request,
     body: Annotated[dict, Body()],
     principal: Annotated[Principal, Depends(require_scope("write"))],
     session: Annotated[Session, Depends(get_session)],
@@ -90,6 +95,6 @@ def patch_me_endpoint(
         )
     user = set_share_with_team(session, principal.user_id, share)
     device = session.get(Device, principal.device_id)
-    result = _me(user, device, principal.scopes)
+    result = _me(user, device, principal.scopes, request)
     session.commit()
     return result
