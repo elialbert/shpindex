@@ -1,7 +1,7 @@
 ---
 id: 46
 title: Prod health watch — periodic check of healthz + error rate, alert to coordinator
-owner: unassigned
+owner: claude-sonnet (coordinator t1b)
 depends-on: [45]
 branch: task/46-prod-health-watch
 ---
