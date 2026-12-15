@@ -1,7 +1,7 @@
 ---
 id: 0048
 title: Record who added each book and expose it in the sync feed
-owner: unassigned (Sonnet)
+owner: claude (coordinator t1d)
 depends-on: none
 branch: task/0048-book-added-by
 ---
