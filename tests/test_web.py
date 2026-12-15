@@ -965,18 +965,23 @@ def test_annotations_list_and_delete_matches_rest(
     tablet = rest_login(client, "eli")
     annotation = make_annotation(client, phone["token"], book_id)
     cursor = feed(client, tablet["token"])["cursor"]
-    page = web.get("/web/annotations").text
-    assert "tiny story" in page and "remember this" in page
+    index = web.get("/web/annotations").text
+    assert "Tiny story" in index and annotation["id"] not in index
+    page = web.get("/web/annotations", params={"book": book_id}).text
+    assert "Tiny story" in page and "remember this" in page
     assert annotation["id"] in page
-    assert "Tiny story" in web.get("/web/annotations", params={"book": book_id}).text
     assert (
-        "tiny story"
+        "Tiny story"
         not in web.get("/web/annotations", params={"kind": "bookmark"}).text
     )
     response = web.post(
-        f"/web/annotations/{annotation['id']}/delete", {"rev": annotation["rev"]}
+        f"/web/annotations/{annotation['id']}/delete",
+        {"rev": annotation["rev"], "book": book_id},
     )
     assert response.status_code == 303
+    assert response.headers["location"].startswith(
+        f"/web/annotations?book={book_id}&notice=deleted"
+    )
     listed = client.get(
         f"/v1/books/{book_id}/annotations", headers=bearer(phone["token"])
     ).json()
@@ -1001,7 +1006,7 @@ def test_shared_annotations_are_read_only_for_teammates(
     book_id = upload(web, epub_factory)
     annotation = make_annotation(client, rest_login(client, "eli")["token"], book_id)
     sara = make_web(client, "sara")
-    page = sara.get("/web/annotations").text
+    page = sara.get("/web/annotations", params={"book": book_id}).text
     assert "remember this" in page and "shared, read-only" in page
     assert f"/web/annotations/{annotation['id']}/delete" not in page
     response = sara.post(
@@ -1338,10 +1343,15 @@ def test_book_reading_hub_renders_all_kinds_and_filters(client, web, epub_factor
         assert filtered.status_code == 200
         assert annotation_ids(filtered.text) == [item["id"]]
         assert "All (4)" in filtered.text  # Counts describe the whole book.
-        global_page = web.get("/web/annotations", params={"kind": item["kind"]})
-        assert global_page.status_code == 200
-        assert annotation_ids(global_page.text) == [item["id"]]
-        assert f'href="{path}">Tiny story</a>' in global_page.text
+        scoped = web.get(
+            "/web/annotations", params={"book": book_id, "kind": item["kind"]}
+        )
+        assert scoped.status_code == 200
+        assert annotation_ids(scoped.text) == [item["id"]]
+        assert "All (4)" in scoped.text
+        index = web.get("/web/annotations", params={"kind": item["kind"]})
+        assert index.status_code == 200
+        assert "Tiny story" in index.text and annotation_ids(index.text) == []
     assert web.get(path, params={"kind": "bad"}).status_code == 422
     assert web.get("/web/annotations", params={"kind": "bad"}).status_code == 422
 
@@ -1388,7 +1398,7 @@ def test_annotations_escape_text_and_preserve_note_lines(client, web, epub_facto
     reading_annotation(
         client, secret, book_id, "ink", color="url(https://bad.invalid/x)"
     )
-    for path in (f"/web/books/{book_id}", "/web/annotations"):
+    for path in (f"/web/books/{book_id}", f"/web/annotations?book={book_id}"):
         page = web.get(path).text
         assert "<script>" not in page and "<img src=x" not in page
         assert "<svg onload=" not in page and 'stroke="url(' not in page
@@ -1411,9 +1421,10 @@ def test_reading_hub_hides_deleted_annotations(client, web, epub_factory):
             f"/web/annotations/{item['id']}/delete", {"rev": item["rev"]}
         )
         assert response.status_code == 303
-    for path in (f"/web/books/{book_id}", "/web/annotations"):
+    for path in (f"/web/books/{book_id}", f"/web/annotations?book={book_id}"):
         page = web.get(path).text
         assert annotation_ids(page) == [] and 'class="ink-preview"' not in page
+    assert "Tiny story" not in web.get("/web/annotations").text
     assert "All (0)" in web.get(f"/web/books/{book_id}").text
     assert "<td>0</td>" in web.get("/web/books").text
 
@@ -1527,7 +1538,7 @@ def test_reading_hub_team_visibility_and_tenant_isolation(
             member_id = session.scalar(select(User.id).where(User.username == "sara"))
             set_disabled(session, member_id, True)
             session.commit()
-    for path in (f"/web/books/{book_id}", "/web/annotations"):
+    for path in (f"/web/books/{book_id}", f"/web/annotations?book={book_id}"):
         text = web.get(path).text
         assert shared["id"] not in text and own["id"] in text
         assert "Shared teammate chapter" not in text and "73%" not in text
@@ -1541,6 +1552,9 @@ def test_global_and_book_hub_annotation_lists_are_bounded(
 ):
     from html import unescape
 
+    from booksync.web import routes
+
+    monkeypatch.setattr(routes, "BOOK_ANNOTATIONS_LIMIT", 100)
     book_id = upload(web, epub_factory)
     secret = rest_login(client, "eli")["token"]
     teammate = rest_login(client, "sara")["token"]
@@ -1615,7 +1629,10 @@ def test_global_and_book_hub_annotation_lists_are_bounded(
     assert "More annotations" not in filtered.text
     preview.assert_not_called()
     assert (
-        web.get("/web/annotations", params={"page_token": "invalid"}).status_code == 400
+        web.get(
+            "/web/annotations", params={"book": book_id, "page_token": "invalid"}
+        ).status_code
+        == 400
     )
     changed_filter = (
         target.replace("kind=ink", "kind=note") if kind else target + "&kind=note"
@@ -1790,3 +1807,185 @@ def test_logout_clears_long_lived_cookie_and_revoked_token_is_rejected(
     assert rejected.headers["location"] == "/web/login"
     cleared = _cookie_header(rejected, "booksync_session")
     assert cleared is not None and "Max-Age=0" in cleared
+
+
+# --- per-book annotation index and positions table (task 0049) -----------------
+
+
+def index_titles(page: str) -> list[str]:
+    return re.findall(r'<a href="/web/annotations\?book=[^"]+">([^<]+)</a>', page)
+
+
+@pytest.fixture
+def two_books(client, web, epub_factory):
+    secret = rest_login(client, "eli")["token"]
+    alpha = upload(web, epub_factory, "Alpha book")
+    zulu = upload(web, epub_factory, "Zulu book")
+    # Alpha: 1 highlight + 1 note (older); Zulu: 3 bookmarks (newer).
+    reading_annotation(client, secret, alpha, "highlight", 0.1)
+    reading_annotation(client, secret, alpha, "note", 0.2)
+    for index in range(3):
+        reading_annotation(client, secret, zulu, "bookmark", 0.1 * index)
+    return secret, alpha, zulu
+
+
+def test_annotation_index_one_row_per_book_with_counts(client, web, two_books):
+    _, alpha, zulu = two_books
+    page = web.get("/web/annotations").text
+    assert index_titles(page) == ["Zulu book", "Alpha book"]  # Most recent first.
+    assert annotation_ids(page) == []  # No annotation bodies on the index.
+    alpha_row = page.split("Alpha book")[1].split("</tr>")[0]
+    assert re.findall(r"<td>(?:<strong>)?(\d+)", alpha_row) == ["1", "1", "0", "0", "2"]
+    zulu_row = page.split("Zulu book")[1].split("</tr>")[0]
+    assert re.findall(r"<td>(?:<strong>)?(\d+)", zulu_row) == ["0", "0", "3", "0", "3"]
+    assert f'href="/web/annotations?book={zulu}"' in page
+
+
+@pytest.mark.parametrize(
+    ("sort", "expected"),
+    [
+        (None, ["Zulu book", "Alpha book"]),
+        ("recent", ["Zulu book", "Alpha book"]),
+        ("title", ["Alpha book", "Zulu book"]),
+        ("count", ["Zulu book", "Alpha book"]),
+        ("bogus", ["Zulu book", "Alpha book"]),
+    ],
+)
+def test_annotation_index_sorts(web, two_books, sort, expected):
+    page = web.get("/web/annotations", params={"sort": sort} if sort else {}).text
+    assert index_titles(page) == expected
+    current = sort if sort in ("recent", "title", "count") else "recent"
+    assert re.search(rf'sort={current}"[^>]*aria-current="page"', page)
+
+
+def test_annotation_index_kind_filter_narrows_books_and_counts(web, two_books):
+    page = web.get("/web/annotations", params={"kind": "note"}).text
+    assert index_titles(page) == ["Alpha book"]
+    row = page.split("Alpha book")[1].split("</tr>")[0]
+    assert re.findall(r"<td>(?:<strong>)?(\d+)", row) == ["0", "1", "0", "0", "1"]
+    assert "book=" in page and "kind=note" in page.split("Alpha book")[0]
+    assert (
+        "No annotations of this kind"
+        in web.get("/web/annotations", params={"kind": "ink"}).text
+    )
+
+
+def test_annotation_index_kind_filters_keep_sort(web, two_books):
+    page = web.get("/web/annotations", params={"sort": "title", "kind": "note"}).text
+    nav = page.split('aria-label="Annotation kinds"')[1].split("</nav>")[0]
+    hrefs = re.findall(r'href="([^"]+)"', nav)
+    assert len(hrefs) == 5
+    assert all("sort=title" in h for h in hrefs)
+    # default sort stays out of the URLs
+    page = web.get("/web/annotations").text
+    nav = page.split('aria-label="Annotation kinds"')[1].split("</nav>")[0]
+    assert "sort=" not in nav
+
+
+def test_annotation_index_empty_state_and_deleted_excluded(client, web, epub_factory):
+    assert "No annotations." in web.get("/web/annotations").text
+    book_id = upload(web, epub_factory)
+    secret = rest_login(client, "eli")["token"]
+    item = reading_annotation(client, secret, book_id, "note")
+    assert index_titles(web.get("/web/annotations").text) == ["Tiny story"]
+    web.post(f"/web/annotations/{item['id']}/delete", {"rev": item["rev"]})
+    assert "Tiny story" not in web.get("/web/annotations").text
+
+
+def test_annotation_index_team_visibility_and_tenant_isolation(
+    client, web, epub_factory
+):
+    book_id = upload(web, epub_factory, "Shared book")
+    reading_annotation(client, rest_login(client, "sara")["token"], book_id, "note")
+    outsider = make_web(client, "mallory")
+    other = upload(outsider, epub_factory, "Mallory secret")
+    reading_annotation(client, rest_login(client, "mallory")["token"], other, "note")
+    page = web.get("/web/annotations").text
+    assert index_titles(page) == ["Shared book"] and "Mallory" not in page
+    assert index_titles(make_web(client, "sara").get("/web/annotations").text) == [
+        "Shared book"
+    ]
+    assert index_titles(outsider.get("/web/annotations").text) == ["Mallory secret"]
+    assert web.get("/web/annotations", params={"book": other}).status_code == 404
+
+
+def test_annotation_index_is_constant_queries(client, web, two_books):
+    queries = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        if "annotations" in statement:
+            queries.append(statement)
+
+    engine = client.app.state.engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert web.get("/web/annotations").status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(queries) == 1 and "GROUP BY" in queries[0]
+
+
+def test_book_annotation_view_is_reading_ordered_and_chaptered(client, web, two_books):
+    secret, alpha, zulu = two_books
+    page = web.get("/web/annotations", params={"book": zulu}).text
+    assert "Zulu book" in page and "Alpha book" not in page
+    assert "All (3)" in page and "Bookmarks (3)" in page
+    assert 'href="/web/annotations">&larr; all books' in page
+    assert page.count("<details") == 1 and "Chapter One" in page
+    ids = annotation_ids(page)
+    assert len(ids) == 3
+    progress = re.findall(r"datetime=\"", page)  # rendered via the shared macro
+    assert progress
+    only = web.get("/web/annotations", params={"book": alpha, "kind": "note"}).text
+    assert len(annotation_ids(only)) == 1 and "All (2)" in only
+    empty = web.get("/web/annotations", params={"book": alpha, "kind": "ink"}).text
+    assert "No annotations of this kind" in empty
+    assert web.get("/web/annotations", params={"book": uuid4()}).status_code == 404
+    assert web.get("/web/annotations", params={"book": "bad"}).status_code == 422
+
+
+def test_book_annotation_view_orders_by_progression(client, web, epub_factory):
+    book_id = upload(web, epub_factory)
+    secret = rest_login(client, "eli")["token"]
+    late = reading_annotation(client, secret, book_id, "bookmark", 0.9)
+    early = reading_annotation(client, secret, book_id, "bookmark", 0.1)
+    mid = reading_annotation(client, secret, book_id, "bookmark", 0.5)
+    page = web.get("/web/annotations", params={"book": book_id}).text
+    assert annotation_ids(page) == [early["id"], mid["id"], late["id"]]
+
+
+def test_positions_table_one_row_per_book_sorted(client, web, epub_factory):
+    assert "No reading positions yet." in web.get("/web/positions").text
+    phone = rest_login(client, "eli")
+    tablet = rest_login(client, "eli")
+    web.post(f"/web/devices/{phone['device_id']}/rename", {"name": "iPhone"})
+    web.post(f"/web/devices/{tablet['device_id']}/rename", {"name": "iPad"})
+    beta = upload(web, epub_factory, "Beta book")
+    apple = upload(web, epub_factory, "Apple book")
+    upload(web, epub_factory, "Untouched book")
+    report_position(client, phone["token"], beta, 0.9)
+    report_position(client, tablet["token"], beta, 0.8)
+    report_position(client, phone["token"], apple, 0.2)
+
+    def titles(**params):
+        page = web.get("/web/positions", params=params)
+        assert page.status_code == 200
+        return re.findall(r'<td><a href="/web/books/[^"]+">([^<]+)</a>', page.text)
+
+    assert titles() == ["Apple book", "Beta book"]  # Most recent update first.
+    assert titles(sort="recent") == ["Apple book", "Beta book"]
+    assert titles(sort="title") == ["Apple book", "Beta book"]
+    assert titles(sort="progress") == ["Beta book", "Apple book"]
+    assert titles(sort="nonsense") == ["Apple book", "Beta book"]
+    page = web.get("/web/positions", params={"sort": "progress"}).text
+    assert 'sort=progress" aria-current="page"' in page
+    assert "Untouched book" not in page
+    assert "<details>" in page and "iPhone" in page and "iPad" in page
+    assert "<form" not in page.split("</header>")[1]
+
+
+def test_positions_page_is_tenant_scoped(client, web, epub_factory):
+    outsider = make_web(client, "mallory")
+    other = upload(outsider, epub_factory, "Mallory secret")
+    report_position(client, rest_login(client, "mallory")["token"], other, 0.5)
+    assert "Mallory" not in web.get("/web/positions").text

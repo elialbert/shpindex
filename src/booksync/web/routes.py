@@ -47,10 +47,14 @@ from booksync.sync.purge import purge_book
 from booksync.team import book_team_positions, team_roster
 from booksync.tenants import set_share_with_team
 from booksync.web.reading import (
+    BOOK_SORTS,
+    POSITION_SORTS,
+    annotation_book_index,
     annotation_counts,
     annotations,
     ink_color,
     library_reading_data,
+    positions_overview,
     reading_order,
 )
 from booksync.web.session import (
@@ -617,6 +621,9 @@ def purge_submit(
 # --- annotations and positions ---------------------------------------------
 
 
+BOOK_ANNOTATIONS_LIMIT = 500  # a whole book renders on one page in practice
+
+
 @router.get("/annotations")
 def annotations_page(
     request: Request,
@@ -626,29 +633,52 @@ def annotations_page(
     kind: Annotated[
         str | None, Query(pattern="^(highlight|note|bookmark|ink)$")
     ] = None,
+    sort: Annotated[str, Query(max_length=16)] = "recent",
     page_token: Annotated[str | None, Query(max_length=8192)] = None,
 ) -> Response:
+    if book is None:
+        sort = sort if sort in BOOK_SORTS else "recent"
+        with tenant_read_snapshot(session, ws.principal.user_id) as tenant_id:
+            books = annotation_book_index(
+                session, tenant_id, ws.principal.user_id, kind=kind, sort=sort
+            )
+        return render(
+            request,
+            "annotations.html",
+            ws,
+            books=books,
+            kind=kind,
+            sort=sort,
+            sorts=BOOK_SORTS,
+        )
     with tenant_read_snapshot(session, ws.principal.user_id) as tenant_id:
+        book_row = get_book(session, tenant_id, book)
+        counts = annotation_counts(session, tenant_id, ws.principal.user_id, book)
         result = annotations(
             session,
             tenant_id,
             ws.principal.user_id,
             book_id=book,
             kind=kind,
-            limit=100,
+            limit=BOOK_ANNOTATIONS_LIMIT,
             page_token=page_token,
         )
-    groups: dict[str, list[dict]] = {}
-    for item in result["items"]:
-        groups.setdefault(item["book_id"], []).append(item)
+    ordered = sorted(result["items"], key=reading_order)
+    groups = [
+        (chapter, list(items))
+        for chapter, items in groupby(
+            ordered,
+            key=lambda item: item["locator"].get("title") or item["locator"]["href"],
+        )
+    ]
     return render(
         request,
-        "annotations.html",
+        "annotations_book.html",
         ws,
-        groups=[
-            (book_id, items[0]["book_title"], items)
-            for book_id, items in groups.items()
-        ],
+        book_id=book,
+        book_title=book_row.title or "Untitled",
+        groups=groups,
+        counts=counts,
         next_page_token=result["next_page_token"],
         next_page_query=urlencode(
             {
@@ -673,6 +703,7 @@ def annotation_delete(
     annotation_id: UUID,
     csrf: Csrf = None,
     rev: IfMatchRev = None,
+    book: Annotated[UUID | None, Form()] = None,
 ) -> Response:
     ws.check_csrf(csrf)
     edit_annotation(
@@ -684,29 +715,24 @@ def annotation_delete(
         if_match(rev),
         delete=True,
     )
+    if book is not None:
+        return redirect("/annotations", "deleted", book=str(book))
     return redirect("/annotations", "deleted")
 
 
 @router.get("/positions")
-def positions_page(request: Request, ws: Web, session: Db) -> Response:
-    rows = []
+def positions_page(
+    request: Request,
+    ws: Web,
+    session: Db,
+    sort: Annotated[str, Query(max_length=16)] = "recent",
+) -> Response:
+    sort = sort if sort in POSITION_SORTS else "recent"
     with tenant_read_snapshot(session, ws.principal.user_id) as tenant_id:
-        books = list_books(
-            session,
-            tenant_id=tenant_id,
-            user_id=ws.principal.user_id,
-            q=None,
-            tag=None,
-            removed=False,
-            sort="recent",
-            limit=500,
-            page_token=None,
-        )["items"]
-        for book in books:
-            positions = book_positions(session, ws.principal.user_id, UUID(book["id"]))
-            if positions["position"] or positions["device_positions"]:
-                rows.append((book, positions))
-    return render(request, "positions.html", ws, rows=rows)
+        rows = positions_overview(session, tenant_id, ws.principal.user_id, sort=sort)
+    return render(
+        request, "positions.html", ws, rows=rows, sort=sort, sorts=POSITION_SORTS
+    )
 
 
 # --- devices and tokens -----------------------------------------------------

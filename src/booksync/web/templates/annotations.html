@@ -1,16 +1,21 @@
 {% extends "base.html" %}
-{% from "reading_macros.html" import annotation, filters %}
+{% from "reading_macros.html" import filters, sort_links %}
 {% block title %}Annotations{% endblock %}
 {% block content %}
 <h1>Annotations</h1>
-{{ filters('/web/annotations', kind, book=book) }}
-{% for book_id, title, items in groups %}
-<h2><a href="/web/books/{{ book_id }}">{{ title }}</a></h2>
-{% for item in items %}{{ annotation(item, csrf) }}{% endfor %}
-{% else %}
-<p class="muted">No annotations.</p>
+{{ filters('/web/annotations', kind, sort=sort if sort != 'recent' else none) }}
+{{ sort_links('/web/annotations', sort, sorts, ('&amp;kind=' ~ kind) if kind else '') }}
+{% if books %}
+<table class="book-index">
+<tr><th>Book</th><th>Highlights</th><th>Notes</th><th>Bookmarks</th><th>Ink</th><th>Total</th><th>Last annotated</th></tr>
+{% for b in books %}
+<tr><td><a href="/web/annotations?book={{ b.id }}{% if kind %}&amp;kind={{ kind }}{% endif %}">{{ b.title }}</a>{% if b.authors %}<br><span class="muted">{{ b.authors }}</span>{% endif %}</td>
+<td>{{ b.counts.highlight }}</td><td>{{ b.counts.note }}</td><td>{{ b.counts.bookmark }}</td><td>{{ b.counts.ink }}</td>
+<td><strong>{{ b.total }}</strong></td>
+<td><time datetime="{{ b.last_iso }}">{{ b.last_iso | relative }}</time></td></tr>
 {% endfor %}
-{% if next_page_token %}
-<p><a href="/web/annotations?{{ next_page_query }}">Next page</a></p>
+</table>
+{% else %}
+<p class="muted">No annotations{% if kind %} of this kind{% endif %}.</p>
 {% endif %}
 {% endblock %}
