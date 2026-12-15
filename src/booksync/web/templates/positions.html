@@ -1,25 +1,23 @@
 {% extends "base.html" %}
+{% from "reading_macros.html" import sort_links %}
 {% block title %}Reading positions{% endblock %}
 {% block content %}
 <h1>My reading positions</h1>
-{% for book, positions in rows %}
-<h2><a href="/web/books/{{ book.id }}">{{ book.title }}</a></h2>
-<table>
-<tr><th>Device</th><th>Progress</th><th>Location</th><th>Last update</th></tr>
-{% if positions.position %}
-<tr><td><strong>Current</strong>{% if positions.position.device_name %} ({{ positions.position.device_name }}){% endif %}</td>
-<td>{{ positions.position.locator.locations.totalProgression | default(none) | percent }}</td>
-<td>{{ positions.position.locator.href }}</td>
-<td>{{ positions.position.updated_at | date }}</td></tr>
-{% endif %}
-{% for item in positions.device_positions %}
-<tr><td>{{ item.device_name or "unknown" }}</td>
-<td>{{ item.locator.locations.totalProgression | default(none) | percent }}</td>
-<td>{{ item.locator.href }}</td>
-<td>{{ item.received_at | date }}</td></tr>
+{% if rows %}
+{{ sort_links('/web/positions', sort, sorts) }}
+<table class="book-index">
+<tr><th>Book</th><th>Progress</th><th>Current device</th><th>Last update</th><th>Devices</th></tr>
+{% for row in rows %}
+<tr><td><a href="/web/books/{{ row.id }}">{{ row.title }}</a></td>
+<td>{{ row.progress | percent or 'Unknown' }}</td>
+<td>{{ row.device or "unknown" }}</td>
+<td><time datetime="{{ row.updated.isoformat() }}">{{ row.updated | date }} UTC</time><br><span class="muted">{{ row.updated.isoformat() | relative }}</span></td>
+<td>{% if row.devices %}<details><summary>{{ row.device_count }}</summary>
+<ul class="device-list">{% for d in row.devices %}<li>{{ d.name or "unknown" }}: {{ d.progress | percent or 'Unknown' }} <span class="muted">{{ d.href }} · {{ d.received | date }}</span></li>{% endfor %}</ul>
+</details>{% else %}0{% endif %}</td></tr>
 {% endfor %}
 </table>
 {% else %}
 <p class="muted">No reading positions yet.</p>
-{% endfor %}
+{% endif %}
 {% endblock %}

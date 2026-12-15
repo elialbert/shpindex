@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "reading_macros.html" import annotation, filters %}
+{% block title %}Annotations: {{ book_title }}{% endblock %}
+{% block content %}
+<p><a href="/web/annotations">&larr; all books</a></p>
+<h1><a href="/web/books/{{ book_id }}">{{ book_title }}</a></h1>
+{{ filters('/web/annotations', kind, counts, book=book) }}
+{% for chapter, items in groups %}
+<details class="chapter" open>
+<summary>{{ chapter }} <span class="muted">({{ items | length }})</span></summary>
+{% for item in items %}{{ annotation(item, csrf, book_id) }}{% endfor %}
+</details>
+{% else %}
+<p class="muted">No annotations{% if kind %} of this kind{% endif %}.</p>
+{% endfor %}
+{% if next_page_token %}
+<p><a href="/web/annotations?{{ next_page_query }}">Next page</a></p>
+{% endif %}
+{% endblock %}

@@ -1,12 +1,13 @@
-{% macro filters(path, kind, counts=none, book=none) %}
+{% macro filters(path, kind, counts=none, book=none, sort=none) %}
 <nav class="annotation-filters" aria-label="Annotation kinds">
 {% for key, label in [(none, 'All'), ('highlight', 'Highlights'), ('note', 'Notes'), ('bookmark', 'Bookmarks'), ('ink', 'Ink')] %}
-<a href="{{ path }}{% if key or book %}?{% if book %}book={{ book }}{% endif %}{% if key %}{% if book %}&amp;{% endif %}kind={{ key }}{% endif %}{% endif %}"{% if key == kind %} aria-current="page"{% endif %}>{{ label }}{% if counts is not none %} ({{ counts[key] if key else counts.values() | sum }}){% endif %}</a>
+{% set q = [] %}{% if book %}{% set _ = q.append('book=' ~ book) %}{% endif %}{% if key %}{% set _ = q.append('kind=' ~ key) %}{% endif %}{% if sort %}{% set _ = q.append('sort=' ~ sort) %}{% endif %}
+<a href="{{ path }}{% if q %}?{{ q | join('&') }}{% endif %}"{% if key == kind %} aria-current="page"{% endif %}>{{ label }}{% if counts is not none %} ({{ counts[key] if key else counts.values() | sum }}){% endif %}</a>
 {% endfor %}
 </nav>
 {% endmacro %}
 
-{% macro annotation(item, csrf) %}
+{% macro annotation(item, csrf, return_book=none) %}
 <article class="annotation annotation-{{ item.kind }}" id="annotation-{{ item.owner }}-{{ item.id }}" data-annotation-id="{{ item.id }}">
 <p><strong>{{ item.kind | title }}</strong> · {{ item.owner }}{% if not item.own %} <span class="muted">(shared, read-only)</span>{% endif %}
 {% if item.device_name %} · {{ item.device_name }}{% endif %}</p>
@@ -40,6 +41,7 @@
 <form method="post" action="/web/annotations/{{ item.id }}/delete" class="inline">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="rev" value="{{ item.rev }}">
+{% if return_book %}<input type="hidden" name="book" value="{{ return_book }}">{% endif %}
 <button type="submit" class="danger">Delete</button>
 </form>
 {% endif %}
@@ -51,4 +53,10 @@
 <td>{{ (item.locator.locations | default({})).totalProgression | default(none) | percent or 'Unknown' }}</td>
 <td>{{ item.locator.title or item.locator.href }}</td>
 <td><time datetime="{{ updated }}">{{ updated | date }} UTC</time><br><span class="muted">{{ updated | relative }}</span></td></tr>
+{% endmacro %}
+
+{% macro sort_links(path, current, options, extra='') %}
+<nav class="sort-links" aria-label="Sort by">Sort:
+{% for key in options %}<a href="{{ path }}?sort={{ key }}{{ extra }}"{% if key == current %} aria-current="page"{% endif %}>{{ {'recent': 'Recent', 'title': 'Title', 'count': 'Most annotations', 'progress': 'Progress'}[key] }}</a>
+{% endfor %}</nav>
 {% endmacro %}

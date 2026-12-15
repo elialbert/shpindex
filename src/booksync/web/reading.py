@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from booksync.api.pagination import decode_page_token, encode_page_token
 from booksync.errors import ApiError
 from booksync.library.books import get_book
-from booksync.models import Annotation, Book, Device, Position, User
+from booksync.models import Annotation, Book, Device, DevicePosition, Position, User
 from booksync.sync.entities import rest_annotation
 from booksync.team import eligible_teammates, team_annotation_data
 
@@ -49,6 +49,148 @@ def annotation_counts(
         ).all()
     )
     return {kind: counts.get(kind, 0) for kind in KINDS}
+
+
+BOOK_SORTS = ("recent", "title", "count")
+POSITION_SORTS = ("recent", "title", "progress")
+
+
+def _title_key(title: str | None) -> tuple:
+    return ((title or "").casefold(), title or "")
+
+
+def annotation_book_index(
+    session: Session,
+    tenant_id: UUID,
+    user_id: UUID,
+    *,
+    kind: str | None = None,
+    sort: str = "recent",
+) -> list[dict]:
+    """One row per book with visible annotations: two queries however many books."""
+    statement = (
+        visible_annotations(tenant_id, user_id)
+        .with_only_columns(
+            Annotation.book_id,
+            Annotation.kind,
+            func.count(),
+            func.max(Annotation.updated_at),
+        )
+        .group_by(Annotation.book_id, Annotation.kind)
+    )
+    if kind is not None:
+        statement = statement.where(Annotation.kind == kind)
+    books: dict[UUID, dict] = {}
+    for book_id, row_kind, count, last in session.execute(statement):
+        entry = books.setdefault(
+            book_id,
+            {"id": str(book_id), "counts": dict.fromkeys(KINDS, 0), "last": last},
+        )
+        entry["counts"][row_kind] = count
+        entry["last"] = max(entry["last"], last)
+    if not books:
+        return []
+    for book in session.scalars(select(Book).where(Book.id.in_(list(books)))):
+        entry = books[book.id]
+        entry["title"] = book.title or "Untitled"
+        entry["authors"] = ", ".join(
+            a.get("name", "") for a in book.authors if a.get("name")
+        )
+    rows = list(books.values())
+    for row in rows:
+        row["total"] = sum(row["counts"].values())
+        row["last_iso"] = row["last"].isoformat()
+    if sort == "title":
+        rows.sort(key=lambda r: _title_key(r["title"]))
+    elif sort == "count":
+        rows.sort(key=lambda r: (-r["total"], _title_key(r["title"])))
+    else:
+        rows.sort(key=lambda r: (-r["last"].timestamp(), _title_key(r["title"])))
+    return rows
+
+
+def positions_overview(
+    session: Session, tenant_id: UUID, user_id: UUID, *, sort: str = "recent"
+) -> list[dict]:
+    """One row per book with a reading position of the user's own; two queries."""
+    live = (
+        Book.tenant_id == tenant_id,
+        Book.purged_at.is_(None),
+        Book.removed_at.is_(None),
+    )
+    rows: dict[UUID, dict] = {}
+    current = session.execute(
+        select(Position, Book.title, Device.name)
+        .join(Book, Book.id == Position.book_id)
+        .outerjoin(
+            Device,
+            (Device.id == Position.device_id) & (Device.user_id == Position.user_id),
+        )
+        .where(
+            Position.user_id == user_id,
+            Position.deleted_at.is_(None),
+            Position.locator.is_not(None),
+            *live,
+        )
+    )
+    for position, title, device in current:
+        rows[position.book_id] = {
+            "id": str(position.book_id),
+            "title": title or "Untitled",
+            "progress": position.total_progression,
+            "device": device,
+            "updated": position.updated_at,
+            "href": position.locator.get("href"),
+            "devices": [],
+        }
+    devices = session.execute(
+        select(DevicePosition, Book.title, Device.name)
+        .join(Book, Book.id == DevicePosition.book_id)
+        .join(
+            Device,
+            (Device.id == DevicePosition.device_id)
+            & (Device.user_id == DevicePosition.user_id),
+        )
+        .where(DevicePosition.user_id == user_id, *live)
+        .order_by(DevicePosition.received_at.desc(), DevicePosition.device_id)
+    )
+    for dp, title, device in devices:
+        row = rows.setdefault(
+            dp.book_id,
+            {
+                "id": str(dp.book_id),
+                "title": title or "Untitled",
+                "progress": dp.total_progression,
+                "device": device,
+                "updated": dp.received_at,
+                "href": dp.locator.get("href"),
+                "devices": [],
+            },
+        )
+        row["devices"].append(
+            {
+                "name": device,
+                "progress": dp.total_progression,
+                "href": dp.locator.get("href"),
+                "received": dp.received_at,
+            }
+        )
+    result = list(rows.values())
+    for row in result:
+        row["device_count"] = len(row["devices"])
+    if sort == "title":
+        result.sort(key=lambda r: _title_key(r["title"]))
+    elif sort == "progress":
+        result.sort(
+            key=lambda r: (
+                r["progress"] is None,
+                -(r["progress"] or 0),
+                _title_key(r["title"]),
+            )
+        )
+    else:
+        result.sort(key=lambda r: (-r["updated"].timestamp(), _title_key(r["title"])))
+    return result
 
 
 def annotations(

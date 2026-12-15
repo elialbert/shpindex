@@ -64,3 +64,12 @@ caption { text-align: left; margin: .5rem 0; }
 .reading-stats section { border: 1px solid var(--line); border-radius: 4px; padding: .6rem .8rem; }
 .reading-stats h3 { font-size: .9rem; margin: 0 0 .3rem; color: var(--muted); }
 .reading-stats p { margin: 0; }
+.sort-links { display: flex; flex-wrap: wrap; gap: .8rem; margin: .5rem 0 1rem; color: var(--muted); font-size: .9rem; }
+.sort-links [aria-current=page] { font-weight: 700; color: var(--fg); }
+.book-index { display: block; overflow-x: auto; }
+.book-index td, .book-index th { padding: .3rem .5rem; }
+.chapter { margin: .6rem 0; }
+.chapter > summary { cursor: pointer; font-weight: 600; padding: .3rem 0; }
+.chapter .annotation { margin: .5rem 0; padding: .5rem .7rem; }
+.chapter .annotation p { margin: .2rem 0 .4rem; }
+.device-list { margin: .3rem 0; padding-left: 1.1rem; font-size: .9rem; }
