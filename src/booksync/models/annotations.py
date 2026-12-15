@@ -76,6 +76,8 @@ class Annotation(Base):
     width: Mapped[float | None] = mapped_column(Double)
     layout: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     client_data: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    reply_to_user_id: Mapped[UUID | None]
+    reply_to_annotation_id: Mapped[UUID | None]
     field_meta: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
     created_device_id: Mapped[UUID | None]
     client_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -90,6 +92,10 @@ class Annotation(Base):
     __table_args__ = (
         CheckConstraint(
             "kind IN ('highlight', 'note', 'bookmark', 'ink')", name="kind"
+        ),
+        CheckConstraint(
+            "(reply_to_user_id IS NULL) = (reply_to_annotation_id IS NULL)",
+            name="reply_to_both_or_neither",
         ),
         ForeignKeyConstraint(
             ["created_device_id", "user_id"], ["devices.id", "devices.user_id"]

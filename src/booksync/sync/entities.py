@@ -20,12 +20,30 @@ ANNOTATION_FIELDS = (
     "client_created_at",
 )
 
+ANNOTATION_TOMBSTONE = (
+    *ANNOTATION_FIELDS,
+    "total_progression",
+    "reply_to_user_id",
+    "reply_to_annotation_id",
+    "created_device_id",
+)
+
+
+def reply_to_data(row: Annotation) -> dict | None:
+    if row.reply_to_user_id is None or row.reply_to_annotation_id is None:
+        return None
+    return {
+        "user_id": str(row.reply_to_user_id),
+        "annotation_id": str(row.reply_to_annotation_id),
+    }
+
 
 def annotation_entity(row: Annotation) -> dict:
     data = {"book_id": str(row.book_id)}
     if row.deleted_at is None:
         data.update({field: getattr(row, field) for field in ANNOTATION_FIELDS})
         data.update(
+            reply_to=reply_to_data(row),
             created_device_id=str(row.created_device_id)
             if row.created_device_id
             else None,

@@ -29,6 +29,7 @@ from booksync.sync.cursors import (
     encode_team_cursor,
     validate_team_cursor,
 )
+from booksync.sync.entities import reply_to_data
 
 
 def eligible_teammates(tenant_id: UUID, caller_id: UUID):
@@ -106,6 +107,7 @@ def team_annotation_data(row: Annotation) -> dict:
         "opacity": row.opacity,
         "width": row.width,
         "layout": row.layout,
+        "reply_to": reply_to_data(row),
         "client_created_at": _time(row.client_created_at)
         if row.client_created_at
         else None,

@@ -11,6 +11,7 @@
 <article class="annotation annotation-{{ item.kind }}" id="annotation-{{ item.owner }}-{{ item.id }}" data-annotation-id="{{ item.id }}">
 <p><strong>{{ item.kind | title }}</strong> · {{ item.owner }}{% if not item.own %} <span class="muted">(shared, read-only)</span>{% endif %}
 {% if item.device_name %} · {{ item.device_name }}{% endif %}</p>
+{% if item.reply_to %}<p class="muted reply-marker">{% if item.reply_parent %}&#8627; reply to {{ item.reply_parent }}{% else %}&#8627; reply{% endif %}</p>{% endif %}
 {% if item.kind == 'highlight' %}
 <p><svg class="swatch" viewBox="0 0 16 16" role="img" aria-label="{{ item.color or 'yellow' }}"><rect width="16" height="16" fill="{{ item.color | ink_color }}"/></svg> {{ item.color or 'yellow' }}{% if item.style %} · {{ item.style }}{% endif %}</p>
 {% endif %}
