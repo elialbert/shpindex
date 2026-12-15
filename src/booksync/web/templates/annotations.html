@@ -4,7 +4,7 @@
 {% block content %}
 <h1>Annotations</h1>
 {{ filters('/web/annotations', kind, sort=sort if sort != 'recent' else none) }}
-{{ sort_links('/web/annotations', sort, sorts, ('&amp;kind=' ~ kind) if kind else '') }}
+{{ sort_links('/web/annotations', sort, sorts, ('&kind=' ~ kind) if kind else '') }}
 {% if books %}
 <table class="book-index">
 <tr><th>Book</th><th>Highlights</th><th>Notes</th><th>Bookmarks</th><th>Ink</th><th>Total</th><th>Last annotated</th></tr>

@@ -1882,6 +1882,29 @@ def test_annotation_index_kind_filters_keep_sort(web, two_books):
     assert "sort=" not in nav
 
 
+def test_annotation_index_sort_links_keep_kind_when_followed(web, two_books):
+    import html
+
+    page = web.get("/web/annotations", params={"kind": "note"}).text
+    nav = page.split('aria-label="Sort by"')[1].split("</nav>")[0]
+    hrefs = re.findall(r'href="([^"]+)"', nav)
+    assert len(hrefs) == 3
+    assert not any("amp;amp;" in h for h in hrefs)
+    for href in hrefs:
+        assert "kind=note" in href
+        followed = web.get(html.unescape(href)).text
+        assert index_titles(followed) == ["Alpha book"]  # kind filter survived
+        fnav = followed.split('aria-label="Annotation kinds"')[1].split("</nav>")[0]
+        assert re.search(r'kind=note[^"]*"[^>]*aria-current="page"', fnav)
+    # kind-filter links keep sort and are escaped once, too
+    page = web.get("/web/annotations", params={"sort": "title", "kind": "note"}).text
+    nav = page.split('aria-label="Annotation kinds"')[1].split("</nav>")[0]
+    for href in re.findall(r'href="([^"]+)"', nav):
+        assert "amp;amp;" not in href
+        r = web.get(html.unescape(href))
+        assert r.status_code == 200
+
+
 def test_annotation_index_empty_state_and_deleted_excluded(client, web, epub_factory):
     assert "No annotations." in web.get("/web/annotations").text
     book_id = upload(web, epub_factory)
