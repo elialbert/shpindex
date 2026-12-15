@@ -22,7 +22,7 @@ from booksync.models.device_library import (
     DeviceLibraryIntent,
     DeviceLibraryReport,
 )
-from booksync.sync.entities import ANNOTATION_FIELDS, BOOK_STATE_PAYLOAD
+from booksync.sync.entities import ANNOTATION_TOMBSTONE, BOOK_STATE_PAYLOAD
 from booksync.sync.rest import base_revision, precondition_failed
 from booksync.sync.revisions import locked_tenant_id
 from booksync.sync.writes import write_fields
@@ -63,7 +63,7 @@ def purge_book(
     # Sessions are hard-deleted with the purge, in the same transaction (§24.2).
     session.execute(delete(ReadingSession).where(ReadingSession.book_id == book_id))
     for model, payload in (
-        (Annotation, (*ANNOTATION_FIELDS, "total_progression", "created_device_id")),
+        (Annotation, ANNOTATION_TOMBSTONE),
         (BookState, BOOK_STATE_PAYLOAD),
         (
             Position,

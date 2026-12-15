@@ -280,9 +280,42 @@ def annotations(
                 "book_title": title,
                 "total_progression": row.total_progression,
                 "preview": ink_preview(item) if row.kind == "ink" else None,
+                "reply_parent": None,
             }
         )
+    link_reply_parents(session, tenant_id, user_id, items)
     return {"items": items, "next_page_token": next_token}
+
+
+def link_reply_parents(
+    session: Session,
+    tenant_id: UUID,
+    user_id: UUID,
+    items: list[dict],
+) -> None:
+    """Name the visible parent of each reply: "reply to <username>".
+
+    The parent may be on another page or no longer visible; then the reply
+    stays a standalone annotation with a plain marker (spec §8).
+    """
+    targets = {
+        (reply["user_id"], reply["annotation_id"])
+        for item in items
+        if (reply := item.get("reply_to"))
+    }
+    if not targets:
+        return
+    keys = [(UUID(u), UUID(a)) for u, a in targets]
+    found = session.execute(
+        visible_annotations(tenant_id, user_id)
+        .with_only_columns(Annotation.user_id, Annotation.id, User.username)
+        .join(User, User.id == Annotation.user_id)
+        .where(tuple_(Annotation.user_id, Annotation.id).in_(keys))
+    )
+    names = {(str(u), str(a)): name for u, a, name in found}
+    for item in items:
+        if reply := item.get("reply_to"):
+            item["reply_parent"] = names.get((reply["user_id"], reply["annotation_id"]))
 
 
 def reading_order(item: dict) -> tuple:

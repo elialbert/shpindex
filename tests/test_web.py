@@ -1022,6 +1022,35 @@ def test_shared_annotations_are_read_only_for_teammates(
     )
 
 
+def test_web_annotations_show_reply_marker(
+    client: TestClient, users: None, web: Browser, epub_factory
+) -> None:
+    book_id = upload(web, epub_factory)
+    eli = rest_login(client, "eli")
+    parent = make_annotation(client, eli["token"], book_id)
+    sara = make_web(client, "sara")
+    sara_token = rest_login(client, "sara")["token"]
+    me = client.get("/v1/me", headers=bearer(eli["token"])).json()
+    body = highlight_fields(book_rev(client, sara_token, book_id))
+    body["note"] = "sara answers"
+    body["reply_to"] = {"user_id": me["user"]["id"], "annotation_id": parent["id"]}
+    assert (
+        client.post(
+            f"/v1/books/{book_id}/annotations", headers=bearer(sara_token), json=body
+        ).status_code
+        == 201
+    )
+    page = sara.get("/web/annotations", params={"book": book_id}).text
+    assert "reply to eli" in page and "sara answers" in page
+    body["reply_to"]["annotation_id"] = str(uuid4())
+    body["note"] = "orphan reply"
+    client.post(
+        f"/v1/books/{book_id}/annotations", headers=bearer(sara_token), json=body
+    )
+    page = sara.get("/web/annotations", params={"book": book_id}).text
+    assert page.count("reply to eli") == 1 and "&#8627; reply</p>" in page
+
+
 def test_positions_page_is_read_only(
     client: TestClient, web: Browser, epub_factory
 ) -> None:

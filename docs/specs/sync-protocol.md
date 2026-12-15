@@ -259,7 +259,7 @@ revisions are unique and totally ordered across tables, users and tenants.
 | `positions` | PK `(user_id, book_id)`, `rev`, `locator jsonb`, `total_progression double`, `file_sha256`, `device_id`, `client_time`, `updated_at`, `deleted_at` | The current position. **Keyed by book, never by locator.** `deleted_at` set = payload-free tombstone (purge or team leave; `locator`, `total_progression`, `file_sha256`, `device_id`, `client_time` nulled). Index `(user_id, rev)`, `(book_id)`. |
 | `device_positions` | PK `(user_id, book_id, device_id)`, `locator jsonb`, `total_progression`, `file_sha256`, `client_time`, `received_at` | Last position each device reported, applied or not. Feeds the caller's "furthest read / other device" UI. Not in any feed and never exposed to teammates. |
 | `book_states` | PK `(user_id, book_id)`, `rev`, `favorite bool`, `status`, `started_at`, `finished_at`, `rating` (§24.3), `field_meta jsonb`, `updated_at`, `deleted_at` | The user's own flags on a book: `favorite` and, with §24, reading status. Created on first write; no row = defaults. Never exposed to teammates (Q16, §18). `deleted_at` set = payload-free tombstone (purge or team leave; `favorite`, the §24.3 fields and `field_meta` cleared). Index `(user_id, rev)`. |
-| `annotations` | PK `(user_id, id)` with client-generated `id uuid`, `book_id`, `kind` (`highlight`, `note`, `bookmark`, `ink`), `rev`, `locator jsonb`, `total_progression`, `file_sha256`, `color`, `style`, `note text`, `title`, `strokes jsonb`, `opacity double`, `width double`, `layout jsonb`, `client_data jsonb`, `field_meta jsonb`, `created_device_id`, `client_created_at`, `created_at`, `updated_at`, `deleted_at` | One table for all four kinds. PK `(user_id, id)` isolates each user's UUID namespace: a caller-owned annotation may share a UUID with a teammate's and never modifies that teammate's row. `deleted_at` set = payload-free tombstone (delete, purge, or team leave; payload columns — including `strokes`, `opacity`, `width`, `layout` — nulled). Index `(user_id, rev)`, `(user_id, book_id)`, `(book_id)` (purge and teammate queries). |
+| `annotations` | PK `(user_id, id)` with client-generated `id uuid`, `book_id`, `kind` (`highlight`, `note`, `bookmark`, `ink`), `rev`, `locator jsonb`, `total_progression`, `file_sha256`, `color`, `style`, `note text`, `title`, `strokes jsonb`, `opacity double`, `width double`, `layout jsonb`, `client_data jsonb`, `reply_to_user_id uuid`, `reply_to_annotation_id uuid`, `field_meta jsonb`, `created_device_id`, `client_created_at`, `created_at`, `updated_at`, `deleted_at` | One table for all four kinds. PK `(user_id, id)` isolates each user's UUID namespace: a caller-owned annotation may share a UUID with a teammate's and never modifies that teammate's row. `deleted_at` set = payload-free tombstone (delete, purge, or team leave; payload columns — including `strokes`, `opacity`, `width`, `layout`, `reply_to_*` — nulled). `reply_to_user_id`/`reply_to_annotation_id` are both null or both set (CHECK), with no foreign key (see "Replies" below). Index `(user_id, rev)`, `(user_id, book_id)`, `(book_id)` (purge and teammate queries). |
 | `applied_ops` | PK `(user_id, op_id)`, `tenant_id uuid NOT NULL → tenants`, `payload_hash bytea`, `rev`, `result jsonb`, `created_at` | Push idempotency; decided outcomes only, bound to originating `tenant_id` (§7.3). Lookup stays `(user_id, op_id)` to preserve duplicate-write protection across tenant moves; replay re-checks tenant and target authorization before returning stored payloads. Pruned after 30 days. |
 | `book_text` | PK `(blob_sha256, seq)`, FK `blob_sha256 → blobs ON DELETE CASCADE`, `spine_index`, `href`, `char_start`, `text`, `tsv tsvector` | Global search chunks, per blob (no `tenant_id`, no duplicate chunks). `tsv` is `to_tsvector('english', text)` (a stored generated column is fine). GIN index on `tsv`. Queried only via tenant-scoped joins (§12). |
 | `uploads` | `id uuid PK`, `user_id`, `tenant_id uuid NOT NULL → tenants`, `sha256`, `size`, `offset`, `filename`, `expires_at`, `created_at` | Resumable uploads in progress; partial bytes in `<data_dir>/uploads/<id>`. Scoped to `(user_id, tenant_id)`; abandoned if the user switches tenants. |
@@ -288,6 +288,7 @@ Mutable kinds per annotation field:
 | `opacity` | – | – | – | optional on create (default `0.35`); finite number in `(0, 1]` |
 | `width` | – | – | – | required on create; stroke width normalized to authored page content box width, finite number in `(0, 0.25]` |
 | `layout` | – | – | – | required; layout fingerprint `{aspect_ratio, font_size, layout_id}`, ≤ 1 KiB |
+| `reply_to` | optional `{"user_id", "annotation_id"}` or `null`, immutable (see "Replies" below) | same | – | – |
 | `client_data` | opaque, ≤ 16 KiB | same | same | same |
 
 **Ink annotation payload (`kind = "ink"`):** one record represents a drawing
@@ -327,6 +328,31 @@ stroke (Q22, §18). Multiple `ink` records may exist on the same page.
 
 `kind`, `book_id` and `client_created_at` are immutable after creation
 (`rejected`, `immutable_field`); resubmitting the same value is allowed.
+
+**Replies (`reply_to`).** A reply is the replier's **own** annotation (a normal
+per-user row with its own full `locator`, usually copied from the parent, a
+`color`, and the reply text in `note`) that references the annotation it
+answers as `reply_to: {"user_id": uuid, "annotation_id": uuid}`; the value is
+`null` when absent. Nothing is ever written to the referenced row, so the
+teammate read-only rule (§7.4) is unchanged.
+
+- Allowed on `highlight` and `note` only; a non-null `reply_to` on `bookmark`
+  or `ink` is rejected with the standard validation error.
+- Both members are required, extra members are rejected, and both must be
+  UUIDs (a half-set reference is a validation error).
+- **Immutable after create:** a push that sets or changes it on an existing
+  row (including clearing it) is rejected with the validation error;
+  resubmitting the stored value, or `null` on a row that has none, is
+  accepted. An update that omits `reply_to` leaves it untouched, so older
+  clients that do not know the field keep working (absent = `null`).
+- **One level only:** clients point at the root annotation. The server does not
+  enforce root-ness.
+- **The target is not validated.** It may be a teammate's row the caller cannot
+  see later, or one that has been deleted; the reply still syncs. Clients render
+  a reply whose parent is missing as a normal standalone highlight.
+- Returned as `reply_to` in `GET /v1/sync/changes` entities,
+  `GET /v1/team/changes` and the REST annotation reads (§11). Tombstones null
+  it like other payload.
 Annotation titles and book short text (title, series, language) are limited to
 1024 characters; book descriptions are limited to 64 KiB of UTF-8 text.
 
@@ -820,7 +846,7 @@ Entity types in `/v1/team/changes`:
 | `type` | `id` | `user_id` | Local cache key | Meaning |
 | --- | --- | --- | --- | --- |
 | `team_position` | `book_id` | teammate's `user_id` | `(user_id, book_id)` | Teammate's current position (`deleted: true` on book purge). Live `data`: `book_id`, `user_id`, `locator`, `total_progression`, `file_sha256`, `updated_at`. Deleted `data`: `{"book_id": "…", "user_id": "…"}`. |
-| `team_annotation` | annotation `id` | teammate's `user_id` | `(user_id, id)` | Teammate's highlight/note/bookmark/ink (`deleted: true` on delete or book purge). Live `data`: `book_id`, `user_id`, `kind`, `locator`, `total_progression`, `file_sha256`, `color`, `style`, `note`, `title`, `strokes`, `opacity`, `width`, `layout`, `client_created_at`, `created_at`, `updated_at` (omits `created_device_id` and `client_data`). Deleted `data`: `{"book_id": "…", "user_id": "…"}`. |
+| `team_annotation` | annotation `id` | teammate's `user_id` | `(user_id, id)` | Teammate's highlight/note/bookmark/ink (`deleted: true` on delete or book purge). Live `data`: `book_id`, `user_id`, `kind`, `locator`, `total_progression`, `file_sha256`, `color`, `style`, `note`, `title`, `strokes`, `opacity`, `width`, `layout`, `reply_to`, `client_created_at`, `created_at`, `updated_at` (omits `created_device_id` and `client_data`). Deleted `data`: `{"book_id": "…", "user_id": "…"}`. |
 | `team_member` | teammate's `user_id` | teammate's `user_id` | `user_id` | Visibility tombstone (`deleted: true`, `data: {"user_id": "…"}`). Client MUST evict all locally cached `team_position` and `team_annotation` rows authored by `user_id`. |
 
 Keying cached `team_annotation` rows by `(user_id, id)` guarantees that two

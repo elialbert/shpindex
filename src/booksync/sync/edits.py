@@ -36,6 +36,7 @@ from booksync.sync.rules import annotation_status, merge_fields
 from booksync.sync.writes import write_fields
 
 SHORT_TEXT_LIMIT = 1024
+REPLY_KINDS = {"highlight", "note"}
 LONG_TEXT_LIMIT = 64 * 1024
 MAX_TAGS = 64
 MAX_AUTHORS = 32
@@ -55,6 +56,13 @@ def bounded_long_text(value: str) -> str:
 LongText = Annotated[str, AfterValidator(bounded_long_text)]
 
 
+class ReplyTo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID
+    annotation_id: UUID
+
+
 class AnnotationFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -71,6 +79,7 @@ class AnnotationFields(BaseModel):
     width: object = None
     layout: dict | None = None
     client_data: dict | None = None
+    reply_to: ReplyTo | None = None
     client_created_at: AwareDatetime | None = None
 
 
@@ -319,6 +328,21 @@ def annotation_patch(op: Operation, row: Annotation | None) -> dict:
     if row is not None:
         fields.pop("client_created_at", None)
     kind = row.kind if row else fields.get("kind")
+    if "reply_to" in fields:
+        reply = fields["reply_to"]
+        wanted = (
+            (reply["user_id"], reply["annotation_id"])
+            if reply is not None
+            else (None, None)
+        )
+        # Immutable after create, and only highlights and notes may reply.
+        if row is not None and wanted != (
+            row.reply_to_user_id,
+            row.reply_to_annotation_id,
+        ):
+            raise invalid_op()
+        if wanted != (None, None) and kind not in REPLY_KINDS:
+            raise invalid_op()
     allowed = {
         "highlight": {"color", "style", "note"},
         "note": {"note"},
@@ -423,6 +447,8 @@ def apply_annotation(
         values = {field: None for field in ANNOTATION_FIELDS}
         values.update(
             total_progression=None,
+            reply_to_user_id=None,
+            reply_to_annotation_id=None,
             created_device_id=None,
             deleted_at=datetime.now(UTC),
             field_meta={},
@@ -431,8 +457,11 @@ def apply_annotation(
         session.flush()
         return result_for(op, row, "applied", [], annotation_entity)
     fields = annotation_patch(op, row)
+    reply = fields.pop("reply_to", None)
     if row is None:
         row = Annotation(
+            reply_to_user_id=reply["user_id"] if reply else None,
+            reply_to_annotation_id=reply["annotation_id"] if reply else None,
             user_id=user_id,
             id=op.id,
             book_id=book.id,
