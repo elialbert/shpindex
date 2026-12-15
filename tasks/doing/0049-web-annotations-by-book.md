@@ -1,7 +1,7 @@
 ---
 id: 0049
 title: Web annotations/positions pages organised by book, cleaner and easier to browse
-owner: TBD (sonnet)
+owner: claude-sonnet (coordinator t1d)
 depends-on: none
 branch: task/0049-web-annotations-by-book
 ---
