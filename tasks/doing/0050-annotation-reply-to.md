@@ -1,7 +1,7 @@
 ---
 id: 0050
 title: Annotation replies — optional reply_to reference on annotations
-owner: claude-sonnet
+owner: claude-sonnet (coordinator t1d)
 depends-on: none
 branch: task/0050-annotation-reply-to
 ---
