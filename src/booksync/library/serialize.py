@@ -7,6 +7,14 @@ def _time(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _added_by(book: Book) -> dict | None:
+    """The adding user, only while they still belong to the book's tenant."""
+    user = book.added_by_user
+    if user is None or user.tenant_id != book.tenant_id:
+        return None
+    return {"user_id": str(user.id), "username": user.username}
+
+
 def serialize_book(book: Book) -> dict:
     """The protocol's book.data shape, shared by REST, sync and search."""
     file = next((file for file in book.files if file.role == "epub"), None)
@@ -35,6 +43,7 @@ def serialize_book(book: Book) -> dict:
         else None,
         "cover_url": f"/v1/books/{book.id}/cover" if book.cover_sha256 else None,
         "search_index": file.index_state if file is not None else None,
+        "added_by": _added_by(book),
         "created_at": _time(book.created_at),
         "updated_at": _time(book.updated_at),
     }

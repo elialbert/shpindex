@@ -45,7 +45,13 @@ def test_upload_records_adder_in_feed_and_rest(client, tenants, epub_factory):
 def test_reupload_by_teammate_keeps_original_adder(client, tenants, epub_factory):
     a0, a1 = tenants.a0, tenants.a1
     book = upload(client, a0, epub_factory, "Twice")
-    again = upload(client, a1, epub_factory, "Twice")
+    response = client.post(
+        "/v1/books",
+        headers=a1.headers,
+        files={"file": ("book.epub", epub_factory("Twice"), "application/epub+zip")},
+    )
+    assert response.status_code == 200
+    again = response.json()["book"]
     assert again["id"] == book["id"]
     assert again["added_by"] == {"user_id": str(a0.user_id), "username": "a0"}
 
@@ -66,7 +72,7 @@ def test_adder_is_never_exposed_across_tenants(client, tenants, epub_factory):
     assert own["added_by"]["username"] == "b0"
     changes = pull(client, b0)["changes"]
     assert all(c["id"] != book["id"] for c in changes)
-    assert "a0" not in str(changes) and str(a0.user_id) not in str(changes)
+    assert str(a0.user_id) not in str(changes) and "Alpha" not in str(changes)
 
 
 def test_adder_who_left_the_tenant_is_null(client, db_engine, tenants, epub_factory):
@@ -168,9 +174,12 @@ def test_migration_round_trips(db_engine):
     finally:
         command.upgrade(config, "head")
     with db_engine.connect() as c:
-        assert c.execute(
-            text(
-                "SELECT is_nullable FROM information_schema.columns "
-                "WHERE table_name='books' AND column_name='added_by_user_id'"
-            )
-        ).scalar() == "YES"
+        assert (
+            c.execute(
+                text(
+                    "SELECT is_nullable FROM information_schema.columns "
+                    "WHERE table_name='books' AND column_name='added_by_user_id'"
+                )
+            ).scalar()
+            == "YES"
+        )

@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from booksync.db import Base
+from booksync.models.auth import User
 
 
 class Blob(Base):
@@ -65,6 +66,9 @@ class Book(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who first added the book; null for legacy rows whose adder is unknown.
+    added_by_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
+    added_by_user: Mapped[User | None] = relationship(lazy="selectin")
     files: Mapped[list["BookFile"]] = relationship(back_populates="book")
 
     __table_args__ = (
