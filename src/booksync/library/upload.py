@@ -529,6 +529,7 @@ def _import_epub(
         insert_cover_blob(session, extracted.cover)
         book = Book(
             tenant_id=tenant_id,
+            added_by_user_id=user_id,
             rev=allocate_rev(session),
             field_meta={},
             **extracted.values(title),
